@@ -1,0 +1,7 @@
+{
+  "bind": "0.0.0.0",
+  "handshake_timeout_ms": 5000,
+  "routes": [
+    { "listen_port": 25571, "upstream": "skyblock.smartycraft.ru:25571" }
+  ]
+}

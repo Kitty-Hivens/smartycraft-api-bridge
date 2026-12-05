@@ -1,0 +1,33 @@
+[Unit]
+Description=SmartyCraft game bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=scbridge
+Group=scbridge
+ExecStart=/usr/local/bin/smartycraft-api-bridge /etc/smartycraft-api-bridge/config.json
+Restart=on-failure
+RestartSec=5
+
+# Hardening. The bridge reads one config file, opens sockets, and writes nothing anywhere.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+# The ports are above 1024, so the service needs nothing privileged to bind them.
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
