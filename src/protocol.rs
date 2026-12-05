@@ -69,7 +69,12 @@ pub fn parse(body: &[u8]) -> Option<Handshake> {
     let port = u16::from_be_bytes([*body.get(at)?, *body.get(at + 1)?]);
     at += 2;
     let (next_state, _) = read_varint(body, at)?;
-    Some(Handshake { protocol, address, port, next_state })
+    Some(Handshake {
+        protocol,
+        address,
+        port,
+        next_state,
+    })
 }
 
 /// The address with its first segment replaced by [host].
@@ -130,7 +135,11 @@ mod tests {
         for value in [0, 1, 127, 128, 255, 2097151, 2147483647, -1] {
             let mut out = Vec::new();
             write_varint(&mut out, value);
-            assert_eq!(read_varint(&out, 0), Some((value, out.len())), "value {value}");
+            assert_eq!(
+                read_varint(&out, 0),
+                Some((value, out.len())),
+                "value {value}"
+            );
         }
     }
 
@@ -175,11 +184,14 @@ mod tests {
 
     #[test]
     fn a_forge_client_keeps_its_marker() {
-        for tail in ["\0FML\0", "\0FML2\0", "\0127.0.0.1\0uuid\0[]"] {
+        for tail in ["\0FML\0", "\0FML2\0", "\x00127.0.0.1\0uuid\0[]"] {
             let address = format!("skyblock.smartycraft-api.hivens.dev{tail}");
             let body = handshake(&address, 25565, 2);
             let out = rewrite(&body, "skyblock.smartycraft.ru", 25571).unwrap();
-            assert_eq!(parse(&out).unwrap().address, format!("skyblock.smartycraft.ru{tail}"));
+            assert_eq!(
+                parse(&out).unwrap().address,
+                format!("skyblock.smartycraft.ru{tail}")
+            );
         }
     }
 

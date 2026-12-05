@@ -1,0 +1,53 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+# The attestation is the point of this workflow as much as the binary is. A service that carries
+# other people's sign-in has to let anyone check that what runs on the server is what the source
+# says, and that check needs a signed statement tying this binary to this commit and this build.
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-linux-musl
+          rustc --version
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Collect
+        id: collect
+        run: |
+          mkdir -p dist
+          install -m755 target/x86_64-unknown-linux-musl/release/smartycraft-api-bridge dist/
+          cd dist
+          sha256sum smartycraft-api-bridge > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/smartycraft-api-bridge
+
+      - name: Publish
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/smartycraft-api-bridge
+            dist/SHA256SUMS
+          generate_release_notes: true

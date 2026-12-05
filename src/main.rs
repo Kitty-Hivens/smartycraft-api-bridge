@@ -66,7 +66,11 @@ impl Target {
         if host.is_empty() {
             return None;
         }
-        Some(Target { host: host.to_string(), port: port.parse().ok()?, address: upstream.to_string() })
+        Some(Target {
+            host: host.to_string(),
+            port: port.parse().ok()?,
+            address: upstream.to_string(),
+        })
     }
 }
 
@@ -80,8 +84,13 @@ struct Counts {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "/etc/smartycraft-api-bridge/config.json".to_string());
-    let config: Config = match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|raw| serde_json::from_slice(&raw).map_err(|e| e.to_string())) {
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "/etc/smartycraft-api-bridge/config.json".to_string());
+    let config: Config = match std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| serde_json::from_slice(&raw).map_err(|e| e.to_string()))
+    {
         Ok(config) => config,
         Err(reason) => {
             eprintln!("config {path} could not be read: {reason}");
@@ -96,7 +105,10 @@ async fn main() -> ExitCode {
     let mut targets: HashMap<u16, Target> = HashMap::new();
     for route in &config.routes {
         let Some(target) = Target::parse(&route.upstream) else {
-            eprintln!("route on port {} names {} which is not host:port", route.listen_port, route.upstream);
+            eprintln!(
+                "route on port {} names {} which is not host:port",
+                route.listen_port, route.upstream
+            );
             return ExitCode::FAILURE;
         };
         if targets.insert(route.listen_port, target).is_some() {
@@ -124,7 +136,12 @@ async fn main() -> ExitCode {
             }
         };
         println!("carrying {bound} to {}", target.address);
-        listeners.push(tokio::spawn(serve(listener, target, handshake, Arc::clone(&counts))));
+        listeners.push(tokio::spawn(serve(
+            listener,
+            target,
+            handshake,
+            Arc::clone(&counts),
+        )));
     }
 
     let _ = tokio::signal::ctrl_c().await;
@@ -159,7 +176,12 @@ async fn serve(listener: TcpListener, target: Target, handshake: Duration, count
     }
 }
 
-async fn carry(client: TcpStream, target: &Target, handshake: Duration, counts: &Counts) -> Result<(), String> {
+async fn carry(
+    client: TcpStream,
+    target: &Target,
+    handshake: Duration,
+    counts: &Counts,
+) -> Result<(), String> {
     let _ = client.set_nodelay(true);
     let (client_read, mut client_write) = client.into_split();
     let mut client_read = BufReader::new(client_read);
@@ -170,14 +192,19 @@ async fn carry(client: TcpStream, target: &Target, handshake: Duration, counts: 
         .await
         .map_err(|_| "a connection sent no handshake".to_string())??;
 
-    let upstream = TcpStream::connect((target.host.as_str(), target.port)).await.map_err(|reason| {
-        counts.refused.fetch_add(1, Ordering::Relaxed);
-        format!("will not take connections: {reason}")
-    })?;
+    let upstream = TcpStream::connect((target.host.as_str(), target.port))
+        .await
+        .map_err(|reason| {
+            counts.refused.fetch_add(1, Ordering::Relaxed);
+            format!("will not take connections: {reason}")
+        })?;
     let _ = upstream.set_nodelay(true);
     let (mut upstream_read, mut upstream_write) = upstream.into_split();
 
-    upstream_write.write_all(&opening).await.map_err(|reason| format!("closed while the handshake was sent: {reason}"))?;
+    upstream_write
+        .write_all(&opening)
+        .await
+        .map_err(|reason| format!("closed while the handshake was sent: {reason}"))?;
     counts.carried.fetch_add(1, Ordering::Relaxed);
 
     // From here the bridge is a pipe. The encryption that follows is agreed between the two ends
@@ -206,8 +233,13 @@ async fn read_opening(
     target: &Target,
 ) -> Result<Vec<u8>, String> {
     let first = {
-        let peeked = client.fill_buf().await.map_err(|reason| format!("a connection could not be read: {reason}"))?;
-        *peeked.first().ok_or_else(|| "a connection closed before it said anything".to_string())?
+        let peeked = client
+            .fill_buf()
+            .await
+            .map_err(|reason| format!("a connection could not be read: {reason}"))?;
+        *peeked
+            .first()
+            .ok_or_else(|| "a connection closed before it said anything".to_string())?
     };
     if first == 0xFE {
         return Ok(Vec::new());
@@ -218,19 +250,26 @@ async fn read_opening(
         if length_bytes.len() == 5 {
             return Err("a connection opened with a length that never ended".to_string());
         }
-        let byte = client.read_u8().await.map_err(|reason| format!("a connection could not be read: {reason}"))?;
+        let byte = client
+            .read_u8()
+            .await
+            .map_err(|reason| format!("a connection could not be read: {reason}"))?;
         length_bytes.push(byte);
         if let Some((length, _)) = protocol::read_varint(&length_bytes, 0) {
             break length;
         }
     };
-    let length = usize::try_from(length).map_err(|_| "a connection asked for a packet of no size".to_string())?;
+    let length = usize::try_from(length)
+        .map_err(|_| "a connection asked for a packet of no size".to_string())?;
     if length == 0 || length > protocol::MAX_PACKET {
         return Err(format!("a connection asked for a packet of {length} bytes"));
     }
 
     let mut body = vec![0u8; length];
-    client.read_exact(&mut body).await.map_err(|reason| format!("a connection closed inside its first packet: {reason}"))?;
+    client
+        .read_exact(&mut body)
+        .await
+        .map_err(|reason| format!("a connection closed inside its first packet: {reason}"))?;
     // A packet that is the right shape but not a handshake is forwarded as it came. The bridge
     // has already consumed it by here, so it cannot be left to the copy the way 0xFE is.
     let body = protocol::rewrite(&body, &target.host, target.port).unwrap_or(body);
@@ -270,7 +309,11 @@ mod tests {
 
     async fn through_bridge(opening: &[u8], host: &str) -> (Vec<u8>, Vec<u8>) {
         let (port, server) = upstream(b"answered").await;
-        let target = Target { host: host.to_string(), port, address: format!("{host}:{port}") };
+        let target = Target {
+            host: host.to_string(),
+            port,
+            address: format!("{host}:{port}"),
+        };
         let bridge = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = bridge.local_addr().unwrap();
         let counts = Arc::new(Counts::default());
@@ -286,7 +329,11 @@ mod tests {
     #[tokio::test]
     async fn the_server_is_told_its_own_name_and_the_answer_comes_back() {
         // 127.0.0.1 because the test's upstream is local, and the swap is what is under test.
-        let (seen, answer) = through_bridge(&handshake("skyblock.smartycraft-api.hivens.dev", 25565), "127.0.0.1").await;
+        let (seen, answer) = through_bridge(
+            &handshake("skyblock.smartycraft-api.hivens.dev", 25565),
+            "127.0.0.1",
+        )
+        .await;
         let (length, taken) = protocol::read_varint(&seen, 0).unwrap();
         let read = protocol::parse(&seen[taken..taken + length as usize]).unwrap();
         assert_eq!(read.address, "127.0.0.1");
@@ -299,7 +346,10 @@ mod tests {
         let mut opening = handshake("skyblock.smartycraft-api.hivens.dev", 25565);
         opening.extend_from_slice(b"login packet");
         let (seen, _) = through_bridge(&opening, "127.0.0.1").await;
-        assert!(seen.ends_with(b"login packet"), "the second packet did not arrive: {seen:?}");
+        assert!(
+            seen.ends_with(b"login packet"),
+            "the second packet did not arrive: {seen:?}"
+        );
     }
 
     #[tokio::test]
@@ -312,10 +362,19 @@ mod tests {
     #[tokio::test]
     async fn a_connection_that_says_nothing_is_dropped_rather_than_held() {
         let (port, _server) = upstream(b"").await;
-        let target = Target { host: "127.0.0.1".to_string(), port, address: format!("127.0.0.1:{port}") };
+        let target = Target {
+            host: "127.0.0.1".to_string(),
+            port,
+            address: format!("127.0.0.1:{port}"),
+        };
         let bridge = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = bridge.local_addr().unwrap();
-        tokio::spawn(serve(bridge, target, Duration::from_millis(100), Arc::new(Counts::default())));
+        tokio::spawn(serve(
+            bridge,
+            target,
+            Duration::from_millis(100),
+            Arc::new(Counts::default()),
+        ));
 
         let mut client = TcpStream::connect(at).await.unwrap();
         let mut answer = Vec::new();

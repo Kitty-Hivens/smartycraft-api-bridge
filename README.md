@@ -80,6 +80,26 @@ install -D -m644 deploy/nginx-smartycraft-api.conf /etc/nginx/sites-available/
 
 The service runs as its own unprivileged user and binds nothing below 1024.
 
+## Why this can be trusted, and what that does not cover
+
+A service that carries somebody's sign-in cannot ask to be believed, so "nothing is kept" has to be checkable instead.
+
+What is checkable:
+
+- the source is here, and the whole thing is two files of code and one nginx configuration
+- every release is built by CI from a tagged commit, and its binary carries a signed provenance statement tying it to that commit and that workflow, which `gh attestation verify` checks
+- the release publishes the binary's sha256 beside it
+- the machine serves what it is running at `/.well-known/bridge`, so the version and the hash can be compared with the release without asking whoever runs it
+- `deploy/install.sh` installs the published asset and refuses one whose hash does not match, so nothing between the tag and the running process is done by hand
+
+What that does not cover, plainly:
+
+- the file at `/.well-known/bridge` is written by the machine, so a machine in the wrong hands can lie in it. It catches a stale deploy and an honest mistake, not a determined operator.
+- nothing proves what nginx is configured with at this moment. The configuration is in this repository, which is intent rather than measurement.
+- a release build here is not bit for bit reproducible, so what ties the binary to the source is the attestation, not a rebuild anyone can repeat.
+
+The one guarantee that needs no trust at all: direct stays the default, and the bridge is something a player turns on. Anyone who can reach SmartyCraft has no reason to send a byte through this.
+
 ## Tests
 
 `cargo test` covers the protocol by hand and the whole path through a listener: the server is told its own name, a second packet sent in the same write arrives, a Forge marker survives, an opening that is not a handshake is carried untouched, and a connection that says nothing is dropped rather than held.
