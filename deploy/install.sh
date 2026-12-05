@@ -56,7 +56,22 @@ printf '{\n  "version": "%s",\n  "sha256": "%s",\n  "source": "https://github.co
 
 systemctl daemon-reload
 systemctl enable --now "$BIN"
-nginx -t && systemctl reload nginx
+
+# The site names a certificate, so enabling it before one exists stops nginx from starting at all.
+# The certificate comes first and the site is linked once it is there, which also makes this script
+# safe to run again on a machine that has not been given one yet.
+CERT=/etc/letsencrypt/live/smartycraft-api.hivens.dev/fullchain.pem
+if [ -f "$CERT" ]; then
+    ln -sf /etc/nginx/sites-available/smartycraft-api.conf /etc/nginx/sites-enabled/smartycraft-api.conf
+    nginx -t && systemctl reload nginx
+else
+    echo
+    echo "the game side is up, and the HTTP side is waiting for a certificate. With the A record"
+    echo "for smartycraft-api.hivens.dev pointing here, run:"
+    echo
+    echo "    certbot certonly --webroot -w /var/www/html -d smartycraft-api.hivens.dev"
+    echo "    $0 $VERSION"
+fi
 
 echo
 echo "installed $VERSION"
