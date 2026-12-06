@@ -21,9 +21,15 @@ The paths it carries are an allow list, taken from the code that calls them rath
 
 ## What it keeps
 
-Nothing. No connection is recorded, no address is written down, no body is read. The access token the launcher and the game send passes through and is never looked at. The only lines the service prints are about itself: a listener that came up, a server that would not take a connection, and the two counts it reports when it stops.
+Nothing is written down. No connection is recorded, no address is kept, and the only lines the service prints are about itself: a listener that came up, a server that would not take a connection, and the two counts it reports when it stops.
 
-The request is forwarded as it came. Nothing of ours is added to it, no forwarded-for header and no identity.
+How much it looks at differs by half, and the difference is worth stating rather than averaging.
+
+The game half reads one field of one packet and copies every byte after it without inspection. That is the whole of its involvement, and the encryption the two ends agree on is not something it could read if it wanted to.
+
+The HTTP half today is an nginx forward: the request goes on as it came, with nothing of ours added, no forwarded-for header and no identity, and no body parsed by anything here.
+
+That second sentence has a planned end. The launcher is meant to stop performing SmartyCraft's sign-in ritual itself, the official jar and its hash and the version among it, and to ask this service for a sign-in instead. A service that signs in on somebody's behalf receives their credentials by definition. It will still keep nothing, and it will no longer be true that it does not look. When that lands, this section says so in those words.
 
 ## The game half
 
@@ -82,7 +88,7 @@ The service runs as its own unprivileged user and binds nothing below 1024.
 
 ## Why this can be trusted, and what that does not cover
 
-A service that carries somebody's sign-in cannot ask to be believed, so "nothing is kept" has to be checkable instead.
+A service that carries somebody's sign-in cannot ask to be believed, so "nothing is kept" has to be checkable instead. It is worth being exact about what the checks cover: they prove which code is running, not what that code was told. The less this service has to be trusted with, the more they are worth, which is an argument for keeping the game half a pipe even after the HTTP half stops being one.
 
 What is checkable:
 
