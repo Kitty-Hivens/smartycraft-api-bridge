@@ -330,7 +330,7 @@ mod tests {
     async fn the_server_is_told_its_own_name_and_the_answer_comes_back() {
         // 127.0.0.1 because the test's upstream is local, and the swap is what is under test.
         let (seen, answer) = through_bridge(
-            &handshake("skyblock.smartycraft-api.hivens.dev", 25565),
+            &handshake("smartycraft-api-bridge.hivens.dev", 25565),
             "127.0.0.1",
         )
         .await;
@@ -343,7 +343,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_follows_the_handshake_in_the_same_write_is_carried() {
-        let mut opening = handshake("skyblock.smartycraft-api.hivens.dev", 25565);
+        let mut opening = handshake("smartycraft-api-bridge.hivens.dev", 25565);
         opening.extend_from_slice(b"login packet");
         let (seen, _) = through_bridge(&opening, "127.0.0.1").await;
         assert!(

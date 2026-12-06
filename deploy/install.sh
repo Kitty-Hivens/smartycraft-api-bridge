@@ -16,7 +16,7 @@ VERSION="${1:?usage: install.sh <tag>}"
 REPO="${REPO:-Kitty-Hivens/smartycraft-api-bridge}"
 BIN=smartycraft-api-bridge
 BASE="https://github.com/$REPO/releases/download/$VERSION"
-PUBLISHED="${PUBLISHED:-/var/www/smartycraft-api}"
+PUBLISHED="${PUBLISHED:-/var/www/smartycraft-api-bridge}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -41,7 +41,7 @@ id -u scbridge > /dev/null 2>&1 || useradd --system --no-create-home --shell /us
 install -m755 "$BIN" "/usr/local/bin/$BIN"
 install -D -m644 "$(dirname "$0")/$BIN.service" /etc/systemd/system/"$BIN".service
 install -D -m644 "$(dirname "$0")/scbridge-upstream.conf" /etc/nginx/snippets/scbridge-upstream.conf
-install -D -m644 "$(dirname "$0")/nginx-smartycraft-api.conf" /etc/nginx/sites-available/smartycraft-api.conf
+install -D -m644 "$(dirname "$0")/nginx-bridge.conf" /etc/nginx/sites-available/smartycraft-api-bridge.conf
 
 if [ ! -f /etc/smartycraft-api-bridge/config.json ]; then
     install -D -m644 "$(dirname "$0")/../config.example.json" /etc/smartycraft-api-bridge/config.json
@@ -60,16 +60,16 @@ systemctl enable --now "$BIN"
 # The site names a certificate, so enabling it before one exists stops nginx from starting at all.
 # The certificate comes first and the site is linked once it is there, which also makes this script
 # safe to run again on a machine that has not been given one yet.
-CERT=/etc/letsencrypt/live/smartycraft-api.hivens.dev/fullchain.pem
+CERT=/etc/letsencrypt/live/smartycraft-api-bridge.hivens.dev/fullchain.pem
 if [ -f "$CERT" ]; then
-    ln -sf /etc/nginx/sites-available/smartycraft-api.conf /etc/nginx/sites-enabled/smartycraft-api.conf
+    ln -sf /etc/nginx/sites-available/smartycraft-api-bridge.conf /etc/nginx/sites-enabled/smartycraft-api-bridge.conf
     nginx -t && systemctl reload nginx
 else
     echo
     echo "the game side is up, and the HTTP side is waiting for a certificate. With the A record"
-    echo "for smartycraft-api.hivens.dev pointing here, run:"
+    echo "for smartycraft-api-bridge.hivens.dev pointing here, run:"
     echo
-    echo "    certbot certonly --webroot -w /var/www/html -d smartycraft-api.hivens.dev"
+    echo "    certbot certonly --webroot -w /var/www/html -d smartycraft-api-bridge.hivens.dev"
     echo "    $0 $VERSION"
 fi
 

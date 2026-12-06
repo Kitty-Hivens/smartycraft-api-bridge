@@ -40,7 +40,7 @@ The first segment of the address is replaced and the rest is left alone, because
 A port carries one server, and it is the port that server already answers on, so a player's address keeps its port and changes only its host:
 
 ```
-skyblock.smartycraft.ru:25571  ->  skyblock.smartycraft-api.hivens.dev:25571
+skyblock.smartycraft.ru:25571  ->  smartycraft-api-bridge.hivens.dev:25571
 ```
 
 An opening the bridge does not understand, a pre-1.7 ping among them, is carried as it came rather than guessed at.
@@ -81,7 +81,7 @@ install -m755 target/x86_64-unknown-linux-musl/release/smartycraft-api-bridge /u
 install -D -m644 deploy/smartycraft-api-bridge.service /etc/systemd/system/
 install -D -m644 config.example.json /etc/smartycraft-api-bridge/config.json
 install -D -m644 deploy/scbridge-upstream.conf /etc/nginx/snippets/
-install -D -m644 deploy/nginx-smartycraft-api.conf /etc/nginx/sites-available/
+install -D -m644 deploy/nginx-bridge.conf /etc/nginx/sites-available/
 ```
 
 The service runs as its own unprivileged user and binds nothing below 1024.

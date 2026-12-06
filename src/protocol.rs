@@ -150,12 +150,12 @@ mod tests {
 
     #[test]
     fn a_handshake_is_read_back_as_it_was_written() {
-        let body = handshake("skyblock.smartycraft-api.hivens.dev", 25571, 2);
+        let body = handshake("smartycraft-api-bridge.hivens.dev", 25571, 2);
         assert_eq!(
             parse(&body),
             Some(Handshake {
                 protocol: 767,
-                address: "skyblock.smartycraft-api.hivens.dev".to_string(),
+                address: "smartycraft-api-bridge.hivens.dev".to_string(),
                 port: 25571,
                 next_state: 2,
             }),
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn the_host_is_replaced_and_the_name_alone() {
-        let body = handshake("skyblock.smartycraft-api.hivens.dev", 25565, 2);
+        let body = handshake("smartycraft-api-bridge.hivens.dev", 25565, 2);
         let out = rewrite(&body, "skyblock.smartycraft.ru", 25571).unwrap();
         let read = parse(&out).unwrap();
         assert_eq!(read.address, "skyblock.smartycraft.ru");
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn a_forge_client_keeps_its_marker() {
         for tail in ["\0FML\0", "\0FML2\0", "\x00127.0.0.1\0uuid\0[]"] {
-            let address = format!("skyblock.smartycraft-api.hivens.dev{tail}");
+            let address = format!("smartycraft-api-bridge.hivens.dev{tail}");
             let body = handshake(&address, 25565, 2);
             let out = rewrite(&body, "skyblock.smartycraft.ru", 25571).unwrap();
             assert_eq!(
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_status_ping_is_carried_like_a_login() {
-        let body = handshake("skyblock.smartycraft-api.hivens.dev", 25565, 1);
+        let body = handshake("smartycraft-api-bridge.hivens.dev", 25565, 1);
         let out = rewrite(&body, "skyblock.smartycraft.ru", 25571).unwrap();
         assert_eq!(parse(&out).unwrap().next_state, 1);
     }
