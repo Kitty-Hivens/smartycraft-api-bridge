@@ -15,6 +15,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v7
 
@@ -23,6 +25,12 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup target add x86_64-unknown-linux-musl
           rustc --version
+
+      # The musl C toolchain. The HTTP client's TLS brings ring, whose assembly is built with a C
+      # compiler, so a target that needed none until now needs one. CC_* points cc-rs at musl-gcc,
+      # which is what the package installs, rather than the x86_64-linux-musl-gcc it looks for first.
+      - name: The C toolchain the musl target needs
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Tests
         run: cargo test --locked
