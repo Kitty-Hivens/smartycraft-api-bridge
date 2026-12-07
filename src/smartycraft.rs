@@ -99,12 +99,19 @@ pub struct NewsEntry {
 pub struct Upstream {
     client: reqwest::Client,
     base: String,
+    /// This service's own public address. Every picture a launcher is handed is built against it,
+    /// because the host the markup names is the one a player cannot reach.
+    public: String,
     hash: RwLock<String>,
     refreshes: AtomicU32,
 }
 
 impl Upstream {
-    pub fn new(base: String, timeout: std::time::Duration) -> Result<Upstream, String> {
+    pub fn new(
+        base: String,
+        public: String,
+        timeout: std::time::Duration,
+    ) -> Result<Upstream, String> {
         let client = reqwest::Client::builder()
             // Their own launcher's user agent, because their gate reads it. This is the one place in
             // the whole arrangement that presents as somebody else, and it is the right place: the
@@ -116,6 +123,7 @@ impl Upstream {
         Ok(Upstream {
             client,
             base: base.trim_end_matches('/').to_string(),
+            public: public.trim_end_matches('/').to_string(),
             hash: RwLock::new(theirs::DEFAULT_HASH.to_string()),
             refreshes: AtomicU32::new(0),
         })
@@ -212,8 +220,8 @@ impl Upstream {
                     title: entry.name,
                     views: entry.views,
                     posted_at: entry.date,
-                    image: format!("{}/images/news/{}", self.base, name),
-                    thumbnail: format!("{}/images/news/mini/{}", self.base, name),
+                    image: format!("{}/images/news/{}", self.public, name),
+                    thumbnail: format!("{}/images/news/mini/{}", self.public, name),
                 }
             })
             .collect())
@@ -258,6 +266,90 @@ impl Upstream {
             "HD" => "hd",
             _ => "refused",
         })
+    }
+
+    /// A page of their news archive, read off the site's own paginated index.
+    ///
+    /// Page one falls back to the dashboard's three entries where the index cannot be read at all,
+    /// which is what the launcher used to do for itself. Past page one there is nothing to fall back
+    /// to: a page beyond the end of the archive is empty on purpose.
+    pub async fn news_page(&self, page: u32) -> Result<crate::site::Page, Fault> {
+        let page = page.max(1);
+        let url = format!("{}/index_page{page}", self.base);
+        let read = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))
+            .and_then(|response| {
+                if response.status().is_success() {
+                    Ok(response)
+                } else {
+                    Err(Fault::Unreachable(format!("{url}: {}", response.status())))
+                }
+            });
+        match read {
+            Ok(response) => {
+                let html = response
+                    .text()
+                    .await
+                    .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?;
+                let parsed = crate::site::news(&html, &self.public, page);
+                if !parsed.entries.is_empty() || page > 1 {
+                    return Ok(parsed);
+                }
+                eprintln!("the news index parsed to nothing, their markup may have moved");
+                self.news_floor(page).await
+            }
+            Err(fault) => {
+                if page > 1 {
+                    return Err(fault);
+                }
+                self.news_floor(page).await
+            }
+        }
+    }
+
+    /// The dashboard's own entries as one page with nothing after it.
+    async fn news_floor(&self, page: u32) -> Result<crate::site::Page, Fault> {
+        let entries = self
+            .news()
+            .await?
+            .into_iter()
+            .map(|entry| crate::site::Entry {
+                id: entry.id,
+                title: entry.title,
+                views: entry.views,
+                posted_at: entry.posted_at,
+                image: Some(entry.image),
+                thumbnail: Some(entry.thumbnail),
+            })
+            .collect();
+        Ok(crate::site::Page {
+            entries,
+            page,
+            total_pages: page,
+        })
+    }
+
+    /// Where a player stands in a clan, off their public profile, and where their skin is.
+    pub async fn player(&self, nick: &str) -> Result<(crate::site::ClanRole, String), Fault> {
+        let url = format!("{}/player_{}", self.base, urlencode(nick));
+        let html = self
+            .client
+            .get(&url)
+            // Their site answers a plain client differently, and this is the agent the launcher used
+            // to send from the player's own machine for the same page.
+            .header("User-Agent", "Mozilla/5.0")
+            .send()
+            .await
+            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?
+            .text()
+            .await
+            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?;
+        let skin = format!("{}/skins/{}.png", self.public, urlencode(nick));
+        Ok((crate::site::clan_role(&html, nick), skin))
     }
 
     /// Their dashboard call, which is gated on the launcher hash and refreshes it on UPDATE.
@@ -449,6 +541,21 @@ pub fn read_ticket(ticket: &str) -> Option<(String, String)> {
         return None;
     }
     Some((uid.to_string(), login.to_string()))
+}
+
+/// A nick in an address. Their nicks are ASCII letters, digits and an underscore, so anything else
+/// is escaped rather than trusted to pass through a path.
+fn urlencode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 fn md5_hex(bytes: &[u8]) -> String {

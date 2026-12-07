@@ -10,6 +10,7 @@
 
 mod api;
 mod protocol;
+mod site;
 mod smartycraft;
 
 use std::collections::HashMap;
@@ -37,6 +38,10 @@ struct Config {
     /// Where SmartyCraft answers. A staging one is named here rather than compiled in.
     #[serde(default = "default_upstream")]
     upstream: String,
+    /// This service's own public address, which every picture a launcher is handed is built against:
+    /// the host their markup names is the one a player cannot reach.
+    #[serde(default = "default_public")]
+    public: String,
     /// How long one call upstream has before it is given up on.
     #[serde(default = "default_upstream_timeout_ms")]
     upstream_timeout_ms: u64,
@@ -70,6 +75,10 @@ fn default_api_port() -> u16 {
 
 fn default_upstream() -> String {
     "https://www.smartycraft.ru".to_string()
+}
+
+fn default_public() -> String {
+    "https://smartycraft-api-bridge.hivens.dev".to_string()
 }
 
 fn default_upstream_timeout_ms() -> u64 {
@@ -130,6 +139,7 @@ async fn main() -> ExitCode {
     // here, which is the whole point: a launcher asks these five calls and performs no ritual.
     let upstream = match smartycraft::Upstream::new(
         config.upstream.clone(),
+        config.public.clone(),
         Duration::from_millis(config.upstream_timeout_ms),
     ) {
         Ok(upstream) => Arc::new(upstream),

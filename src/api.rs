@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
-use crate::smartycraft::{CodeCheck, Fault, NewsEntry, Session, SignIn, Upstream};
+use crate::smartycraft::{CodeCheck, Fault, Session, SignIn, Upstream};
 
 /// How long a demanded code has to arrive before the sign-in behind it is let go of.
 const PENDING_SECONDS: u64 = 300;
@@ -167,10 +167,41 @@ async fn route(
             Err(_) => (400, refused("malformed")),
         },
 
-        ("GET", "/v1/news") => match upstream.news().await {
-            Ok(entries) => (200, news(&entries)),
+        // A page of the archive, the dashboard's own entries standing in for the first one where
+        // their index cannot be read. The launcher asked their site for this itself until now, which
+        // is one more thing a player who cannot reach them simply did not have.
+        ("GET", "/v1/news") => match upstream
+            .news_page(request.number("page").unwrap_or(1))
+            .await
+        {
+            Ok(page) => (200, news(&page)),
             Err(fault) => faulted("the news", fault),
         },
+
+        ("GET", path) if path.starts_with("/v1/player/") => {
+            let nick = path.trim_start_matches("/v1/player/");
+            if nick.is_empty() || nick.contains('/') {
+                return (
+                    404,
+                    serde_json::json!({ "state": "refused", "reason": "no such player" }),
+                );
+            }
+            match upstream.player(nick).await {
+                Ok((role, skin)) => (
+                    200,
+                    serde_json::json!({
+                        "clanRole": match role {
+                            crate::site::ClanRole::Leader => "leader",
+                            crate::site::ClanRole::NotLeader => "member",
+                            crate::site::ClanRole::NoClan => "none",
+                            crate::site::ClanRole::Unknown => "unknown",
+                        },
+                        "skin": skin,
+                    }),
+                ),
+                Err(fault) => faulted("the player page", fault),
+            }
+        }
 
         ("PUT", "/v1/player/skin") => upload(request, upstream, false).await,
         ("PUT", "/v1/player/cape") => upload(request, upstream, true).await,
@@ -222,9 +253,12 @@ fn signed_in(session: &Session) -> serde_json::Value {
     })
 }
 
-fn news(entries: &[NewsEntry]) -> serde_json::Value {
+fn news(page: &crate::site::Page) -> serde_json::Value {
     serde_json::json!({
-        "entries": entries
+        "page": page.page,
+        "totalPages": page.total_pages,
+        "entries": page
+            .entries
             .iter()
             .map(|entry| serde_json::json!({
                 "id": entry.id,
@@ -300,11 +334,21 @@ fn reason(status: u16) -> &'static str {
 struct Request {
     method: String,
     path: String,
+    query: String,
     authorization: Option<String>,
     body: Vec<u8>,
 }
 
 impl Request {
+    /// One value out of the query, where it is there and reads as a number.
+    fn number(&self, name: &str) -> Option<u32> {
+        self.query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value.parse().ok())
+    }
+
     fn bearer(&self) -> Option<String> {
         self.authorization
             .as_ref()?
@@ -368,12 +412,15 @@ impl Request {
                 .map_err(|e| e.to_string())?;
         }
 
-        // The query is not read by any call here, and a path is compared whole, so it is cut off
-        // rather than parsed: a call that needs one gains it deliberately.
-        let path = target.split('?').next().unwrap_or(target).to_string();
+        // A path is compared whole, so the query is kept beside it rather than left on the end of it.
+        let (path, query) = match target.split_once('?') {
+            Some((path, query)) => (path.to_string(), query.to_string()),
+            None => (target.to_string(), String::new()),
+        };
         Ok(Request {
             method,
             path,
+            query,
             authorization,
             body,
         })

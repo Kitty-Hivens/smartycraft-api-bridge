@@ -1,6 +1,10 @@
 {
   "bind": "0.0.0.0",
   "handshake_timeout_ms": 5000,
+  "api_port": 8787,
+  "upstream": "https://www.smartycraft.ru",
+  "public": "https://smartycraft-api-bridge.hivens.dev",
+  "upstream_timeout_ms": 30000,
   "routes": [
     { "listen_port": 25571, "upstream": "skyblock.smartycraft.ru:25571" }
   ]
