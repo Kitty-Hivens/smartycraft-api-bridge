@@ -1,0 +1,494 @@
+//! The HTTP half's own surface: what a launcher asks of this service, in shapes of ours.
+//!
+//! Five calls, and none of SmartyCraft's wire format in any of them. A sign-in answers one of three
+//! states rather than a status string to switch on, a second factor carries a continuation that means
+//! nothing upstream, and a failure of theirs is `503` with the call named and no body echoed.
+//!
+//! nginx is the only thing that reaches this port, which is why the request reading below is as small
+//! as it is: one request per connection, a content length or nothing, and a refusal for anything with
+//! a transfer encoding. Nothing is pipelined, so two requests can never be framed into one, which is
+//! the failure that would matter on a call carrying a password.
+//!
+//! What is held, and it is the whole of it: a sign-in that demanded a code keeps the session that code
+//! unlocks, in memory, against a continuation, for [PENDING_SECONDS]. Nothing is written down.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+use crate::smartycraft::{CodeCheck, Fault, NewsEntry, Session, SignIn, Upstream};
+
+/// How long a demanded code has to arrive before the sign-in behind it is let go of.
+const PENDING_SECONDS: u64 = 300;
+
+/// The most a request head may be. nginx caps the body itself; this caps the lines before it.
+const MAX_HEAD: usize = 8 * 1024;
+
+/// The most a body may be. A skin is two kilobytes and nginx is configured at a megabyte.
+const MAX_BODY: usize = 1024 * 1024;
+
+/// Sign-ins waiting for a code, by continuation.
+pub struct Pending {
+    held: Mutex<HashMap<String, (Session, Instant)>>,
+    minted: AtomicU64,
+}
+
+impl Pending {
+    pub fn new() -> Pending {
+        Pending {
+            held: Mutex::new(HashMap::new()),
+            minted: AtomicU64::new(0),
+        }
+    }
+
+    /// Holds [session] and answers the continuation it is held against.
+    async fn hold(&self, session: Session) -> String {
+        let continuation = self.mint();
+        let mut held = self.held.lock().await;
+        let now = Instant::now();
+        held.retain(|_, (_, since)| {
+            now.duration_since(*since) < Duration::from_secs(PENDING_SECONDS)
+        });
+        held.insert(continuation.clone(), (session, now));
+        continuation
+    }
+
+    /// Takes what was held, or nothing where the code came too late.
+    async fn take(&self, continuation: &str) -> Option<Session> {
+        let mut held = self.held.lock().await;
+        let (session, since) = held.remove(continuation)?;
+        if Instant::now().duration_since(since) >= Duration::from_secs(PENDING_SECONDS) {
+            return None;
+        }
+        Some(session)
+    }
+
+    fn mint(&self) -> String {
+        let count = self.minted.fetch_add(1, Ordering::Relaxed);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        crate::smartycraft::opaque(&format!("{now}:{count}"))
+    }
+}
+
+/// Answers the surface until the process ends.
+pub async fn serve(listener: TcpListener, upstream: Arc<Upstream>, pending: Arc<Pending>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let upstream = Arc::clone(&upstream);
+        let pending = Arc::clone(&pending);
+        tokio::spawn(async move {
+            if let Err(reason) = answer(stream, upstream, pending).await {
+                // The call, never the caller and never a body.
+                eprintln!("api: {reason}");
+            }
+        });
+    }
+}
+
+async fn answer(
+    stream: TcpStream,
+    upstream: Arc<Upstream>,
+    pending: Arc<Pending>,
+) -> Result<(), String> {
+    let (read, mut write) = stream.into_split();
+    let mut read = BufReader::new(read);
+    let request = match Request::read(&mut read).await {
+        Ok(request) => request,
+        Err(refusal) => {
+            send(
+                &mut write,
+                400,
+                &serde_json::json!({ "state": "refused", "reason": "malformed" }),
+            )
+            .await?;
+            return Err(refusal);
+        }
+    };
+
+    let (status, body) = route(&request, &upstream, &pending).await;
+    send(&mut write, status, &body).await
+}
+
+async fn route(
+    request: &Request,
+    upstream: &Upstream,
+    pending: &Pending,
+) -> (u16, serde_json::Value) {
+    match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/v1/session") => match serde_json::from_slice::<SignInAsk>(&request.body) {
+            Ok(ask) => match upstream
+                .sign_in(&ask.login, &ask.password, &ask.server)
+                .await
+            {
+                Ok(SignIn::Done(session)) => (200, signed_in(&session)),
+                Ok(SignIn::NeedsCode(session)) => {
+                    let continuation = pending.hold(session).await;
+                    (
+                        200,
+                        serde_json::json!({ "state": "needs-code", "continuation": continuation }),
+                    )
+                }
+                Ok(SignIn::Refused(reason)) => (200, refused(reason)),
+                Err(fault) => faulted("the sign-in", fault),
+            },
+            Err(_) => (400, refused("malformed")),
+        },
+
+        ("POST", "/v1/session/code") => match serde_json::from_slice::<CodeAsk>(&request.body) {
+            Ok(ask) => {
+                // Taken before the code is checked: a code that is wrong ends the flow upstream as
+                // surely as one that is right, and holding the session for a second attempt would
+                // hand back a session their side has already retired.
+                let Some(session) = pending.take(&ask.continuation).await else {
+                    return (200, refused("code"));
+                };
+                match upstream
+                    .confirm_code(&session.uid, &session.login, &ask.code)
+                    .await
+                {
+                    Ok(CodeCheck::Taken) => (200, signed_in(&session)),
+                    Ok(CodeCheck::Wrong) => (200, refused("code")),
+                    Ok(CodeCheck::Expired) => (200, refused("code")),
+                    Err(fault) => faulted("the code", fault),
+                }
+            }
+            Err(_) => (400, refused("malformed")),
+        },
+
+        ("GET", "/v1/news") => match upstream.news().await {
+            Ok(entries) => (200, news(&entries)),
+            Err(fault) => faulted("the news", fault),
+        },
+
+        ("PUT", "/v1/player/skin") => upload(request, upstream, false).await,
+        ("PUT", "/v1/player/cape") => upload(request, upstream, true).await,
+
+        _ => (
+            404,
+            serde_json::json!({ "state": "refused", "reason": "no such call" }),
+        ),
+    }
+}
+
+/// A picture, on the account the ticket names.
+async fn upload(request: &Request, upstream: &Upstream, cape: bool) -> (u16, serde_json::Value) {
+    let Some(ticket) = request.bearer() else {
+        return (401, refused("no ticket"));
+    };
+    let Some((uid, login)) = crate::smartycraft::read_ticket(&ticket) else {
+        return (401, refused("no ticket"));
+    };
+    if request.body.is_empty() {
+        return (400, refused("format"));
+    }
+    match upstream
+        .put_picture(&uid, &login, cape, request.body.clone())
+        .await
+    {
+        Ok("accepted") => (200, serde_json::json!({ "state": "accepted" })),
+        Ok(reason) => (200, refused(reason)),
+        Err(fault) => faulted("the upload", fault),
+    }
+}
+
+fn signed_in(session: &Session) -> serde_json::Value {
+    serde_json::json!({
+        "state": "signed-in",
+        "session": {
+            "playerName": session.player_name,
+            "uuid": session.uuid,
+            "token": session.token,
+            "ticket": crate::smartycraft::write_ticket(&session.uid, &session.login),
+            "hd": session.hd,
+            "money": session.money,
+            "clan": session.clan,
+            "cape": session.cape,
+            "skinChangedAt": session.skin_changed_at,
+            "capeChangedAt": session.cape_changed_at,
+            "files": session.files,
+        }
+    })
+}
+
+fn news(entries: &[NewsEntry]) -> serde_json::Value {
+    serde_json::json!({
+        "entries": entries
+            .iter()
+            .map(|entry| serde_json::json!({
+                "id": entry.id,
+                "title": entry.title,
+                "views": entry.views,
+                "postedAt": entry.posted_at,
+                "image": entry.image,
+                "thumbnail": entry.thumbnail,
+            }))
+            .collect::<Vec<_>>()
+    })
+}
+
+fn refused(reason: &str) -> serde_json::Value {
+    serde_json::json!({ "state": "refused", "reason": reason })
+}
+
+/// Their side answered something this service could not read, which is a deploy here to repair.
+fn faulted(call: &str, fault: Fault) -> (u16, serde_json::Value) {
+    match fault {
+        Fault::Unreachable(where_) => {
+            eprintln!("upstream unreachable for {call}: {where_}");
+            (
+                503,
+                serde_json::json!({ "state": "upstream-unreadable", "detail": call }),
+            )
+        }
+        Fault::Unreadable(what) => {
+            eprintln!("upstream unreadable for {call}: {what}");
+            (
+                503,
+                serde_json::json!({ "state": "upstream-unreadable", "detail": call }),
+            )
+        }
+    }
+}
+
+async fn send<W: AsyncWriteExt + Unpin>(
+    write: &mut W,
+    status: u16,
+    body: &serde_json::Value,
+) -> Result<(), String> {
+    let body = body.to_string();
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        reason(status),
+        body.len(),
+    );
+    write
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    write
+        .write_all(body.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = write.shutdown().await;
+    Ok(())
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Error",
+    }
+}
+
+/// One request, as much of one as this needs: what was asked, where, who with, and the body.
+struct Request {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn bearer(&self) -> Option<String> {
+        self.authorization
+            .as_ref()?
+            .strip_prefix("Bearer ")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+
+    async fn read(read: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> Result<Request, String> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() >= MAX_HEAD {
+                return Err("a request head past the limit".to_string());
+            }
+            let read_bytes = read.read(&mut byte).await.map_err(|e| e.to_string())?;
+            if read_bytes == 0 {
+                return Err("a request that ended inside its head".to_string());
+            }
+            head.push(byte[0]);
+        }
+        let head =
+            String::from_utf8(head).map_err(|_| "a request head that is not text".to_string())?;
+        let mut lines = head.lines();
+        let start = lines.next().ok_or("a request with no start line")?;
+        let mut parts = start.split(' ');
+        let method = parts
+            .next()
+            .ok_or("a start line with no method")?
+            .to_string();
+        let target = parts.next().ok_or("a start line with no target")?;
+
+        let mut length = 0usize;
+        let mut authorization = None;
+        for line in lines {
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            match name.as_str() {
+                // Refused rather than handled: nginx sends a length, and a body framed any other way
+                // on this port is something nobody here put there.
+                "transfer-encoding" => return Err("a request with a transfer encoding".to_string()),
+                "content-length" => {
+                    length = value
+                        .parse()
+                        .map_err(|_| "a content length that is not a number")?
+                }
+                "authorization" => authorization = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        if length > MAX_BODY {
+            return Err(format!("a body of {length} bytes"));
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            read.read_exact(&mut body)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
+        // The query is not read by any call here, and a path is compared whole, so it is cut off
+        // rather than parsed: a call that needs one gains it deliberately.
+        let path = target.split('?').next().unwrap_or(target).to_string();
+        Ok(Request {
+            method,
+            path,
+            authorization,
+            body,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct SignInAsk {
+    login: String,
+    password: String,
+    #[serde(default = "default_world")]
+    server: String,
+}
+
+fn default_world() -> String {
+    "Industrial".to_string()
+}
+
+#[derive(Deserialize)]
+struct CodeAsk {
+    continuation: String,
+    code: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(uid: &str) -> Session {
+        Session {
+            player_name: "Steve".to_string(),
+            uuid: "1e86dc3a".to_string(),
+            token: "game-token".to_string(),
+            uid: uid.to_string(),
+            login: "Steve".to_string(),
+            hd: true,
+            money: 0,
+            clan: None,
+            cape: None,
+            skin_changed_at: 0,
+            cape_changed_at: None,
+            files: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_sign_in_is_answered_once_and_then_gone() {
+        let pending = Pending::new();
+        let continuation = pending.hold(session("uid-1")).await;
+
+        assert!(
+            pending.take(&continuation).await.is_some(),
+            "the code arrived and the session was there"
+        );
+        assert!(
+            pending.take(&continuation).await.is_none(),
+            "and a second code finds nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_sign_ins_waiting_at_once_do_not_answer_each_other() {
+        let pending = Pending::new();
+        let first = pending.hold(session("uid-1")).await;
+        let second = pending.hold(session("uid-2")).await;
+
+        assert_ne!(first, second, "a continuation is minted per sign-in");
+        assert_eq!("uid-2", pending.take(&second).await.unwrap().uid);
+        assert_eq!("uid-1", pending.take(&first).await.unwrap().uid);
+    }
+
+    #[tokio::test]
+    async fn a_continuation_nobody_minted_is_not_a_sign_in() {
+        let pending = Pending::new();
+        assert!(pending.take("invented").await.is_none());
+    }
+
+    /// The body is framed by its length and nothing else, which is what makes two requests on one
+    /// connection impossible. A password is in one of these bodies.
+    #[tokio::test]
+    async fn a_request_is_read_by_its_length_and_a_transfer_encoding_is_refused() {
+        async fn read_through(raw: &[u8]) -> Result<Request, String> {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let raw = raw.to_vec();
+            tokio::spawn(async move {
+                let mut client = TcpStream::connect(at).await.unwrap();
+                client.write_all(&raw).await.unwrap();
+                let _ = client.shutdown().await;
+            });
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, _write) = stream.into_split();
+            Request::read(&mut BufReader::new(read)).await
+        }
+
+        let good = read_through(
+            b"POST /v1/session?ignored=1 HTTP/1.1\r\nContent-Length: 4\r\nAuthorization: Bearer tok\r\n\r\nbody",
+        )
+        .await
+        .unwrap();
+        assert_eq!("POST", good.method);
+        assert_eq!(
+            "/v1/session", good.path,
+            "the query is cut off rather than compared"
+        );
+        assert_eq!(b"body".to_vec(), good.body);
+        assert_eq!(Some("tok".to_string()), good.bearer());
+
+        let chunked = read_through(
+            b"POST /v1/session HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        )
+        .await;
+        assert!(
+            chunked.is_err(),
+            "a chunked body must be refused, not framed"
+        );
+    }
+}

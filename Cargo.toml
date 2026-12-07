@@ -6,9 +6,22 @@ license = "GPL-3.0-or-later"
 description = "Carries SmartyCraft game connections for players whose provider does not route to them"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The HTTP half's own calls upstream. rustls rather than the system's OpenSSL so the binary a release
+# publishes is the binary that runs, whatever the machine carries. No default features: the json and
+# cookie layers are not wanted, and multipart is, because an upload is one.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart"] }
+
+# What SmartyCraft's protocol is made of, and nothing of ours: a password is sent as its MD5, a signed
+# action is an MD5 over a time bucket, and the session that becomes the game's token is AES-128-ECB
+# under a key derived the same way. Theirs, not a choice.
+md-5 = "0.10"
+aes = "0.8"
+ecb = { version = "0.1", features = ["std"] }
+base64 = "0.22"
 
 [profile.release]
 opt-level = "s"

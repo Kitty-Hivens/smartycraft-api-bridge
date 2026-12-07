@@ -8,7 +8,9 @@
 //! It keeps nothing. No connection is recorded, no address is written down, and the only lines it
 //! prints are about itself: a listener that came up, and an upstream that would not answer.
 
+mod api;
 mod protocol;
+mod smartycraft;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -28,6 +30,16 @@ struct Config {
     /// The address the listeners bind to. All of them, since a route names only its port.
     #[serde(default = "default_bind")]
     bind: String,
+    /// The port the HTTP surface answers on, always on the loopback: nginx holds the certificate and
+    /// is the only thing that reaches it. A password crosses this port, so it is never bound wider.
+    #[serde(default = "default_api_port")]
+    api_port: u16,
+    /// Where SmartyCraft answers. A staging one is named here rather than compiled in.
+    #[serde(default = "default_upstream")]
+    upstream: String,
+    /// How long one call upstream has before it is given up on.
+    #[serde(default = "default_upstream_timeout_ms")]
+    upstream_timeout_ms: u64,
     /// How long a connection has to send its handshake before it is dropped. A client that opens a
     /// socket and says nothing otherwise holds a route open for as long as it likes.
     #[serde(default = "default_handshake_ms")]
@@ -50,6 +62,18 @@ fn default_bind() -> String {
 
 fn default_handshake_ms() -> u64 {
     5_000
+}
+
+fn default_api_port() -> u16 {
+    8787
+}
+
+fn default_upstream() -> String {
+    "https://www.smartycraft.ru".to_string()
+}
+
+fn default_upstream_timeout_ms() -> u64 {
+    30_000
 }
 
 /// Split once at load, so a malformed target is a startup failure and never a failed connection.
@@ -102,6 +126,32 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // The HTTP surface, on the loopback. Nothing of SmartyCraft's protocol is spoken anywhere but
+    // here, which is the whole point: a launcher asks these five calls and performs no ritual.
+    let upstream = match smartycraft::Upstream::new(
+        config.upstream.clone(),
+        Duration::from_millis(config.upstream_timeout_ms),
+    ) {
+        Ok(upstream) => Arc::new(upstream),
+        Err(reason) => {
+            eprintln!("the upstream client could not be built: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let api_at = format!("127.0.0.1:{}", config.api_port);
+    let api = match TcpListener::bind(&api_at).await {
+        Ok(listener) => listener,
+        Err(reason) => {
+            eprintln!("could not listen on {api_at}: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "answering the api on {api_at}, upstream {}",
+        config.upstream
+    );
+    let surface = tokio::spawn(api::serve(api, upstream, Arc::new(api::Pending::new())));
+
     let mut targets: HashMap<u16, Target> = HashMap::new();
     for route in &config.routes {
         let Some(target) = Target::parse(&route.upstream) else {
@@ -150,6 +200,7 @@ async fn main() -> ExitCode {
         counts.carried.load(Ordering::Relaxed),
         counts.refused.load(Ordering::Relaxed),
     );
+    surface.abort();
     for listener in listeners {
         listener.abort();
     }

@@ -4,18 +4,21 @@ Carries SmartyCraft connections for players whose provider does not route to the
 
 SmartyCraft's site, its sign-in and its game servers all answer on one address, and that address is unreachable for part of the audience. It answers normally from a server elsewhere. This is that server's half: a named route, under our own domain, that a player turns on instead of reaching for a VPN.
 
-Direct stays the default. The bridge is a route, never a replacement, so a bridge that is blocked or down costs nothing to anyone who did not need it.
+The bridge is the route the launcher takes, with the direct path as its fallback: when SmartyCraft changes something or goes down, the direct path breaks exactly as this does, and this is the one place it can be repaired without a release. The mode that is not shared, this machine failing while SmartyCraft is up, is what the fallback answers.
 
 ## What it carries
 
 Two halves, because a game connection and an HTTP call are different things.
 
-| Half  | Carried by                        | What goes through                                              |
-|-------|-----------------------------------|----------------------------------------------------------------|
-| Game  | this binary, one port per server  | the Minecraft stream, with the server's own name put back in the handshake |
-| HTTP  | nginx, `deploy/nginx-*.conf`      | the launcher's sign-in, the game's three session calls, client files, the official jar |
+| Half      | Carried by                       | What goes through                                                           |
+|-----------|----------------------------------|-----------------------------------------------------------------------------|
+| Game      | this binary, one port per server | the Minecraft stream, with the server's own name put back in the handshake  |
+| API       | this binary, on the loopback     | signing in, the second factor, the news, a skin or a cape                   |
+| Forwarded | nginx, `deploy/nginx-*.conf`     | the game's three session calls, client files, the official jar, and the old sign-in path |
 
-The HTTP half is configuration rather than code because nginx already holds the certificate on the machine this runs on. Putting a second process in front of the same sockets would buy nothing.
+The API answers a surface of our own, under `/v1`. A launcher asks it for a sign-in and gets a session: what SmartyCraft demands to grant one, the official jar and its hash and the version among it, happens here. Before this, every launcher did that ritual itself, and the sign-in form it built carried the player's operating system, their Java version and the path Java sits at, which on a Linux install carries their own name in it. None of that leaves a player's machine now.
+
+The forwarded half is configuration rather than code because nginx already holds the certificate on the machine this runs on. Putting a second process in front of the same sockets would buy nothing. The old sign-in path stays in it for launchers built before the surface existed.
 
 The paths it carries are an allow list, taken from the code that calls them rather than from the site. Anything not named answers 404.
 
@@ -27,9 +30,11 @@ How much it looks at differs by half, and the difference is worth stating rather
 
 The game half reads one field of one packet and copies every byte after it without inspection. That is the whole of its involvement, and the encryption the two ends agree on is not something it could read if it wanted to.
 
-The HTTP half today is an nginx forward: the request goes on as it came, with nothing of ours added, no forwarded-for header and no identity, and no body parsed by anything here.
+The forwarded half is an nginx forward: the request goes on as it came, with nothing of ours added, no forwarded-for header and no identity, and no body parsed by anything here.
 
-That second sentence has a planned end. The launcher is meant to stop performing SmartyCraft's sign-in ritual itself, the official jar and its hash and the version among it, and to ask this service for a sign-in instead. A service that signs in on somebody's behalf receives their credentials by definition. It will still keep nothing, and it will no longer be true that it does not look. When that lands, this section says so in those words.
+**The API half receives passwords, and that is said here rather than implied.** `POST /v1/session` carries a login and a password, because signing in on somebody's behalf means exactly that. The password is hashed the way SmartyCraft demands, sent on in the same request, and dropped. It is not written anywhere, not logged, not cached and not kept in memory past the call. What the service does hold is a sign-in that demanded a code: the session that code unlocks waits in memory for five minutes against an opaque value, because SmartyCraft's own flow answers the code call with a bare status and the session came with the demand. After that, nothing of the player is here. There is no table of who is signed in, by design: what a later call needs comes back from whoever asks, so a restart of this service costs nobody a sign-in and there is no list anywhere to read.
+
+What this half still does not do is look at a game session or a player's files. The three session calls the game makes at every join, the client files and the official jar are forwarded bytes, as they were.
 
 ## The game half
 
@@ -53,18 +58,26 @@ An opening the bridge does not understand, a pre-1.7 ping among them, is carried
 {
   "bind": "0.0.0.0",
   "handshake_timeout_ms": 5000,
+  "api_port": 8787,
+  "upstream": "https://www.smartycraft.ru",
+  "upstream_timeout_ms": 30000,
   "routes": [
     { "listen_port": 25571, "upstream": "skyblock.smartycraft.ru:25571" }
   ]
 }
 ```
 
-| Key                    | Means                                                                     |
-|------------------------|---------------------------------------------------------------------------|
-| `bind`                 | the address every listener binds to                                        |
+| Key                    | Means                                                                      |
+|------------------------|----------------------------------------------------------------------------|
+| `bind`                 | the address every game listener binds to                                   |
 | `handshake_timeout_ms` | how long a connection has to say something before it is dropped            |
+| `api_port`             | the loopback port the API answers on, which nginx is in front of           |
+| `upstream`             | where SmartyCraft answers, so a staging one is named rather than compiled in |
+| `upstream_timeout_ms`  | how long one call upstream has                                             |
 | `routes[].listen_port` | the port this bridge answers on                                            |
 | `routes[].upstream`    | the server as `host:port`                                                  |
+
+The API binds the loopback and nothing else, whatever `bind` says. A password crosses that port, and nginx holds the certificate that makes it safe to carry at all.
 
 A target that is not `host:port`, or two routes on one port, is a startup failure rather than a failed connection later.
 
