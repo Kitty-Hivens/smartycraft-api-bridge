@@ -257,6 +257,7 @@ fn news(page: &crate::site::Page) -> serde_json::Value {
     serde_json::json!({
         "page": page.page,
         "totalPages": page.total_pages,
+        "fallback": page.fallback,
         "entries": page
             .entries
             .iter()

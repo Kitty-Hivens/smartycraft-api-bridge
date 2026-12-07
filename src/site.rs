@@ -27,6 +27,10 @@ pub struct Page {
     pub entries: Vec<Entry>,
     pub page: u32,
     pub total_pages: u32,
+    /// True when this is what could still be answered after the archive could not be read: a floor
+    /// rather than the feed. A surface that knows the difference can offer a reload instead of
+    /// taking three entries for the whole archive.
+    pub fallback: bool,
 }
 
 /// Where a player stands in a clan, which is what the cape upload is gated on.
@@ -63,6 +67,7 @@ pub fn news(html: &str, pictures: &str, page: u32) -> Page {
             .collect(),
         page,
         total_pages: total_pages(html),
+        fallback: false,
     }
 }
 

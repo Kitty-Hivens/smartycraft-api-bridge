@@ -330,6 +330,7 @@ impl Upstream {
             entries,
             page,
             total_pages: page,
+            fallback: true,
         })
     }
 
