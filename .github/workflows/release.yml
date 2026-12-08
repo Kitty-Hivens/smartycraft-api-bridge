@@ -59,3 +59,50 @@ jobs:
             dist/smartycraft-api-bridge
             dist/SHA256SUMS
           generate_release_notes: true
+
+  # Separate from the build, so a release exists whether or not a machine takes it, and so the
+  # key below is loaded only in the job that needs it.
+  deploy:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      # The second opinion the machine cannot give itself: gh is not installed there, so the
+      # signed statement tying this binary to this build is checked here, before anything is
+      # asked to install it. The machine still checks the hash against the one published beside
+      # the binary, which is the part that must not depend on this job having run.
+      - name: The release is the build this workflow made
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern smartycraft-api-bridge --dir .
+          gh attestation verify smartycraft-api-bridge --repo "$GITHUB_REPOSITORY"
+
+      # Into a per-job agent that goes with the job, rather than onto the disk of the runner.
+      - uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.BRIDGE_DEPLOY_SSH_KEY }}
+
+      - name: The host this key knows
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.BRIDGE_DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      # The key is pinned to a forced command on the machine and carries one capability: install
+      # a published release of this repository. It cannot copy a file, open a shell or name a
+      # path, so the tag below is the whole of what this step can ask for.
+      - name: Install the release
+        run: ssh "${{ secrets.BRIDGE_DEPLOY_HOST }}" "$GITHUB_REF_NAME"
+
+      - name: The machine says it is running what was published
+        run: |
+          want="$GITHUB_REF_NAME"
+          got="$(curl -fsS --retry 5 --retry-delay 3 https://smartycraft-api-bridge.hivens.dev/.well-known/bridge)"
+          echo "$got"
+          printf '%s' "$got" | grep -q "\"version\": \"$want\"" ||
+              { echo "the machine reports a version other than $want"; exit 1; }
+          printf '%s' "$got" | grep -q "$(sha256sum smartycraft-api-bridge | cut -d' ' -f1)" ||
+              { echo "the machine reports a hash other than this release's"; exit 1; }

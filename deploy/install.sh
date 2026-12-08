@@ -12,6 +12,12 @@
 # Needs: curl, sha256sum, and gh where the attestation is to be checked as well.
 set -euo pipefail
 
+# Resolved before the cd below, because everything this script installs beside the binary lives
+# next to the script and a relative path stops meaning anything once the working directory moves.
+# Invoked as ./deploy/install.sh it used to fetch the release, install the binary and then fail on
+# the unit file, which left the machine on a new binary with an old service description.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 VERSION="${1:?usage: install.sh <tag>}"
 REPO="${REPO:-Kitty-Hivens/smartycraft-api-bridge}"
 BIN=smartycraft-api-bridge
@@ -33,18 +39,20 @@ if command -v gh > /dev/null; then
     echo "checking the build provenance"
     gh attestation verify "$BIN" --repo "$REPO"
 else
-    echo "gh is not here, so the provenance is not checked. The hash above still is." >&2
+    # The release workflow verifies the attestation before it asks a machine to install anything,
+    # so a missing gh here costs the second opinion rather than the check itself.
+    echo "gh is not here, so the provenance is not checked here. The hash above still is." >&2
 fi
 
 id -u scbridge > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin scbridge
 
 install -m755 "$BIN" "/usr/local/bin/$BIN"
-install -D -m644 "$(dirname "$0")/$BIN.service" /etc/systemd/system/"$BIN".service
-install -D -m644 "$(dirname "$0")/scbridge-upstream.conf" /etc/nginx/snippets/scbridge-upstream.conf
-install -D -m644 "$(dirname "$0")/nginx-bridge.conf" /etc/nginx/sites-available/smartycraft-api-bridge.conf
+install -D -m644 "$HERE/$BIN.service" /etc/systemd/system/"$BIN".service
+install -D -m644 "$HERE/scbridge-upstream.conf" /etc/nginx/snippets/scbridge-upstream.conf
+install -D -m644 "$HERE/nginx-bridge.conf" /etc/nginx/sites-available/smartycraft-api-bridge.conf
 
 if [ ! -f /etc/smartycraft-api-bridge/config.json ]; then
-    install -D -m644 "$(dirname "$0")/../config.example.json" /etc/smartycraft-api-bridge/config.json
+    install -D -m644 "$HERE/../config.example.json" /etc/smartycraft-api-bridge/config.json
     echo "a starting config was written, edit /etc/smartycraft-api-bridge/config.json before the routes mean anything"
 fi
 

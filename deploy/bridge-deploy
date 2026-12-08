@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The only thing the deploy key can cause to happen.
+#
+# Named as the forced command of that key in authorized_keys, so whatever an SSH client asks for
+# arrives here as SSH_ORIGINAL_COMMAND and nothing else runs. The key therefore installs a
+# published release of this one repository, and cannot read a file, open a shell or reach the
+# network on this machine.
+#
+# The tag is checked here rather than in the installer, because this is the boundary: everything
+# past it runs as root.
+set -euo pipefail
+
+tag="${SSH_ORIGINAL_COMMAND:-}"
+
+if [[ ! "$tag" =~ ^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]]; then
+    echo "this key installs a release and nothing else. Ask for a tag, as in: ssh <host> v1.2.3" >&2
+    exit 64
+fi
+
+exec sudo -n /usr/local/sbin/bridge-install "$tag"
