@@ -14,7 +14,7 @@ mod site;
 mod smartycraft;
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -181,13 +181,19 @@ async fn main() -> ExitCode {
     let handshake = Duration::from_millis(config.handshake_timeout_ms);
     let mut listeners = Vec::new();
     for (port, target) in targets {
-        let bound: SocketAddr = match format!("{}:{}", config.bind, port).parse() {
+        // The address and the port are put together as values rather than as text, so `bind` may be
+        // an IPv6 address. Written as a string it could not: `::` and a port join into `::25566`,
+        // which is not an address at all, and the listener would have been refused with that as the
+        // reason. On this kernel `::` carries IPv4 as well (net.ipv6.bindv6only is 0), so one
+        // listener serves both and nobody has to be chosen over the other.
+        let address: IpAddr = match config.bind.parse() {
             Ok(address) => address,
             Err(reason) => {
-                eprintln!("{}:{} is not an address: {reason}", config.bind, port);
+                eprintln!("{} is not an address to listen on: {reason}", config.bind);
                 return ExitCode::FAILURE;
             }
         };
+        let bound = SocketAddr::new(address, port);
         let listener = match TcpListener::bind(bound).await {
             Ok(listener) => listener,
             Err(reason) => {

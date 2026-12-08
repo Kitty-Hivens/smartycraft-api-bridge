@@ -1,5 +1,5 @@
 {
-  "bind": "0.0.0.0",
+  "bind": "::",
   "handshake_timeout_ms": 5000,
   "api_port": 8787,
   "upstream": "https://www.smartycraft.ru",
