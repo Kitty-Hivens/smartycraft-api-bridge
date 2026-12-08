@@ -70,6 +70,7 @@ pub enum CodeCheck {
 }
 
 /// A signed-in account. The token is derived here and the chain that derives it stays here.
+#[derive(Clone)]
 pub struct Session {
     pub player_name: String,
     pub uuid: String,

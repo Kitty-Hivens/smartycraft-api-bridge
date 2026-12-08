@@ -6,6 +6,33 @@
   "public": "https://smartycraft-api-bridge.hivens.dev",
   "upstream_timeout_ms": 30000,
   "routes": [
-    { "listen_port": 25571, "upstream": "skyblock.smartycraft.ru:25571" }
+    {
+      "listen_port": 25566,
+      "upstream": "industrial.smartycraft.ru:25566"
+    },
+    {
+      "listen_port": 25567,
+      "upstream": "rpg.smartycraft.ru:25567"
+    },
+    {
+      "listen_port": 25568,
+      "upstream": "nevermine.smartycraft.ru:25568"
+    },
+    {
+      "listen_port": 25569,
+      "upstream": "technomagic.smartycraft.ru:25569"
+    },
+    {
+      "listen_port": 25570,
+      "upstream": "galaxy.smartycraft.ru:25570"
+    },
+    {
+      "listen_port": 25571,
+      "upstream": "skyblock.smartycraft.ru:25571"
+    },
+    {
+      "listen_port": 25572,
+      "upstream": "www.smartycraft.ru:25572"
+    }
   ]
 }

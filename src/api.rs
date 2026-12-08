@@ -59,14 +59,26 @@ impl Pending {
         continuation
     }
 
-    /// Takes what was held, or nothing where the code came too late.
-    async fn take(&self, continuation: &str) -> Option<Session> {
-        let mut held = self.held.lock().await;
-        let (session, since) = held.remove(continuation)?;
-        if Instant::now().duration_since(since) >= Duration::from_secs(PENDING_SECONDS) {
+    /// What is held under [continuation], without letting go of it.
+    ///
+    /// Reading rather than taking is what lets a wrong code be typed again. The sign-in is let go of
+    /// by [done] once the code is answered, and only for an answer that ends the flow: a wrong code
+    /// does not end it, and holding on is what the person needs to try again. The earlier shape took
+    /// the sign-in before the code was checked, on the reading that a wrong code retires the session
+    /// their side. That was never measured, and what WAS measured is narrower: a second `login`
+    /// retires it. So a wrong code now costs nothing but the attempt.
+    async fn peek(&self, continuation: &str) -> Option<Session> {
+        let held = self.held.lock().await;
+        let (session, since) = held.get(continuation)?;
+        if Instant::now().duration_since(*since) >= Duration::from_secs(PENDING_SECONDS) {
             return None;
         }
-        Some(session)
+        Some(session.clone())
+    }
+
+    /// Lets go of a sign-in whose flow has ended, either way.
+    async fn done(&self, continuation: &str) {
+        self.held.lock().await.remove(continuation);
     }
 
     fn mint(&self) -> String {
@@ -148,20 +160,36 @@ async fn route(
 
         ("POST", "/v1/session/code") => match serde_json::from_slice::<CodeAsk>(&request.body) {
             Ok(ask) => {
-                // Taken before the code is checked: a code that is wrong ends the flow upstream as
-                // surely as one that is right, and holding the session for a second attempt would
-                // hand back a session their side has already retired.
-                let Some(session) = pending.take(&ask.continuation).await else {
-                    return (200, refused("code"));
+                // Three outcomes, three reasons. They used to be one, `code`, so a person was told
+                // their code was wrong when the flow had died and no code could have worked, and the
+                // launcher's own branch for "sign in again" was never reached.
+                let Some(session) = pending.peek(&ask.continuation).await else {
+                    eprintln!("a code arrived for a sign-in that is not held any more");
+                    return (200, refused("expired"));
                 };
                 match upstream
                     .confirm_code(&session.uid, &session.login, &ask.code)
                     .await
                 {
-                    Ok(CodeCheck::Taken) => (200, signed_in(&session)),
-                    Ok(CodeCheck::Wrong) => (200, refused("code")),
-                    Ok(CodeCheck::Expired) => (200, refused("code")),
-                    Err(fault) => faulted("the code", fault),
+                    Ok(CodeCheck::Taken) => {
+                        pending.done(&ask.continuation).await;
+                        eprintln!("a second factor was confirmed");
+                        (200, signed_in(&session))
+                    }
+                    // Held on to: the next code typed against the same continuation is tried.
+                    Ok(CodeCheck::Wrong) => {
+                        eprintln!("a second factor was answered with the wrong code");
+                        (200, refused("code"))
+                    }
+                    Ok(CodeCheck::Expired) => {
+                        pending.done(&ask.continuation).await;
+                        eprintln!("a second factor died upstream and wants a fresh sign-in");
+                        (200, refused("expired"))
+                    }
+                    Err(fault) => {
+                        pending.done(&ask.continuation).await;
+                        faulted("the code", fault)
+                    }
                 }
             }
             Err(_) => (400, refused("malformed")),
@@ -468,17 +496,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_sign_in_is_answered_once_and_then_gone() {
+    async fn a_held_sign_in_is_read_again_until_its_flow_ends() {
         let pending = Pending::new();
         let continuation = pending.hold(session("uid-1")).await;
 
         assert!(
-            pending.take(&continuation).await.is_some(),
-            "the code arrived and the session was there"
+            pending.peek(&continuation).await.is_some(),
+            "the code arrived and the sign-in was there"
         );
         assert!(
-            pending.take(&continuation).await.is_none(),
-            "and a second code finds nothing"
+            pending.peek(&continuation).await.is_some(),
+            "a wrong code leaves it to be tried again, which is the whole point"
+        );
+        pending.done(&continuation).await;
+        assert!(
+            pending.peek(&continuation).await.is_none(),
+            "and once the flow ends it is gone"
         );
     }
 
@@ -489,14 +522,19 @@ mod tests {
         let second = pending.hold(session("uid-2")).await;
 
         assert_ne!(first, second, "a continuation is minted per sign-in");
-        assert_eq!("uid-2", pending.take(&second).await.unwrap().uid);
-        assert_eq!("uid-1", pending.take(&first).await.unwrap().uid);
+        assert_eq!("uid-2", pending.peek(&second).await.unwrap().uid);
+        assert_eq!("uid-1", pending.peek(&first).await.unwrap().uid);
+        pending.done(&second).await;
+        assert!(
+            pending.peek(&first).await.is_some(),
+            "ending one flow leaves the other waiting"
+        );
     }
 
     #[tokio::test]
     async fn a_continuation_nobody_minted_is_not_a_sign_in() {
         let pending = Pending::new();
-        assert!(pending.take("invented").await.is_none());
+        assert!(pending.peek("invented").await.is_none());
     }
 
     /// The body is framed by its length and nothing else, which is what makes two requests on one
