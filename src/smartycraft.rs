@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyInit};
 use base64::Engine as _;
 use md5::{Digest, Md5};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 /// Their constants, recovered from their own launcher. Not secrets: anybody with that binary has them.
@@ -140,25 +140,24 @@ impl Upstream {
         password: &str,
         server: &str,
     ) -> Result<SignIn, Fault> {
-        let payload = serde_json::json!({
-            "login": login,
-            "password": md5_hex(password.as_bytes()),
-            "server": server,
-            "session": session_id(),
+        let payload = ask(&LoginAsk {
+            session: session_id(),
+            login,
+            password: md5_hex(password.as_bytes()),
+            server,
             // Random, and theirs to ignore. It was a random value on the player's machine before too,
             // so nothing about them was ever in this field and nothing is now.
-            "mac": random_mac(),
+            mac: random_mac(),
             // This machine, which is the point: what used to go here was the player's own system, the
             // Java they run and the path it sits at, and on Linux that path carries their name.
-            "osName": "Linux",
-            "osBitness": 64,
-            "javaVersion": "17.0.0",
-            "javaBitness": 64,
-            "javaHome": "/usr/lib/jvm/default",
-            "classPath": theirs::DEFAULT_JAR,
-            "rtCheckSum": theirs::DEFAULT_CSUM,
-        })
-        .to_string();
+            os_name: "Linux",
+            os_bitness: 64,
+            java_version: "17.0.0",
+            java_bitness: 64,
+            java_home: "/usr/lib/jvm/default",
+            class_path: theirs::DEFAULT_JAR,
+            rt_check_sum: theirs::DEFAULT_CSUM,
+        })?;
 
         let answer: LoginAnswer = self
             .post_action("login", &[("json", payload.as_str())])
@@ -186,7 +185,7 @@ impl Upstream {
         login: &str,
         code: &str,
     ) -> Result<CodeCheck, Fault> {
-        let payload = serde_json::json!({ "login": login, "code": code }).to_string();
+        let payload = ask(&TwoAuthAsk { login, code })?;
         let check = signature(&[&bucket().to_string(), uid, login, code]);
         let answer: StatusAnswer = self
             .post_action(
@@ -237,7 +236,7 @@ impl Upstream {
     ) -> Result<&'static str, Fault> {
         let action = if cape { "cloakupload" } else { "skinupload" };
         let field = if cape { "cloak" } else { "skin" };
-        let payload = serde_json::json!({ "login": login }).to_string();
+        let payload = ask(&UploadAsk { login })?;
         let check = signature(&[&bucket().to_string(), uid, login]);
         let part = reqwest::multipart::Part::bytes(png)
             .file_name(format!("{field}.png"))
@@ -366,15 +365,13 @@ impl Upstream {
     }
 
     async fn post_loader(&self) -> Result<LoaderAnswer, Fault> {
-        let payload = serde_json::json!({
-            "version": theirs::MIMIC_VERSION,
-            // Their spelling, which their backend expects exactly.
-            "cheksum": self.hash.read().await.clone(),
-            "format": "jar",
-            "testModeKey": "",
-            "debug": "false",
-        })
-        .to_string();
+        let payload = ask(&LoaderAsk {
+            version: theirs::MIMIC_VERSION,
+            cheksum: self.hash.read().await.clone(),
+            format: "jar",
+            test_mode_key: "",
+            debug: "false",
+        })?;
         self.post_action("loader", &[("json", payload.as_str())])
             .await
     }
@@ -567,6 +564,66 @@ fn md5_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// What a request carries, as a JSON object.
+///
+/// **The order of the fields is part of the contract, and this is why these are structs rather than a
+/// `json!` map.** Measured against the live API on 2026-12-08: `twoauth` sent as
+/// `{"login":...,"code":...}` is answered `CODE`, the same call sent as `{"code":...,"login":...}` is
+/// answered `ERROR` with the same uid, the same signature and the same second. Their handler reads
+/// that body positionally, so an alphabetical map refuses before the code is ever looked at.
+/// `serde_json::json!` builds a `BTreeMap`, which sorts, so it cannot be used for anything they read.
+/// Serde emits a struct's fields in declaration order, and the order below is the official launcher's,
+/// field for field.
+fn ask<T: Serialize>(shape: &T) -> Result<String, Fault> {
+    serde_json::to_string(shape)
+        .map_err(|_| Fault::Unreadable("a request this service could not write"))
+}
+
+#[derive(Serialize)]
+struct LoginAsk<'a> {
+    session: String,
+    login: &'a str,
+    password: String,
+    server: &'a str,
+    mac: String,
+    #[serde(rename = "osName")]
+    os_name: &'a str,
+    #[serde(rename = "osBitness")]
+    os_bitness: u8,
+    #[serde(rename = "javaVersion")]
+    java_version: &'a str,
+    #[serde(rename = "javaBitness")]
+    java_bitness: u8,
+    #[serde(rename = "javaHome")]
+    java_home: &'a str,
+    #[serde(rename = "classPath")]
+    class_path: &'a str,
+    #[serde(rename = "rtCheckSum")]
+    rt_check_sum: &'a str,
+}
+
+#[derive(Serialize)]
+struct TwoAuthAsk<'a> {
+    login: &'a str,
+    code: &'a str,
+}
+
+#[derive(Serialize)]
+struct UploadAsk<'a> {
+    login: &'a str,
+}
+
+#[derive(Serialize)]
+struct LoaderAsk<'a> {
+    version: &'a str,
+    /// Their spelling, which their backend expects exactly.
+    cheksum: String,
+    format: &'a str,
+    #[serde(rename = "testModeKey")]
+    test_mode_key: &'a str,
+    debug: &'a str,
 }
 
 /// A random 32 hex characters, which is what their session field is on any launcher.
