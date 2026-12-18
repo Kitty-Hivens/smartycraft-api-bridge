@@ -10,11 +10,11 @@ The bridge is the route the launcher takes, with the direct path as its fallback
 
 Two halves, because a game connection and an HTTP call are different things.
 
-| Half      | Carried by                       | What goes through                                                           |
-|-----------|----------------------------------|-----------------------------------------------------------------------------|
-| Game      | this binary, one port per server | the Minecraft stream, with the server's own name put back in the handshake  |
-| API       | this binary, on the loopback     | signing in, the second factor, the news, a skin or a cape                   |
-| Forwarded | nginx, `deploy/nginx-*.conf`     | the game's three session calls, client files, the official jar, the pictures a launcher shows, and the old sign-in path |
+| Half      | Carried by                       | What goes through                                                                                                                                               |
+|-----------|----------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Game      | this binary, one port per server | the Minecraft stream, with the server's own name put back in the handshake                                                                                      |
+| API       | this binary, on the loopback     | signing in, the second factor, the news, a skin or a cape                                                                                                       |
+| Forwarded | nginx, `deploy/nginx-*.conf`     | the game's three session calls, client files, the official jar, the pictures a launcher and the game show (news images, skins, capes), and the old sign-in path |
 
 The API answers a surface of our own, under `/v1`: signing in, the second factor, a page of the news archive, a player's clan standing, and a skin or a cape. A launcher asks it for a sign-in and gets a session: what SmartyCraft demands to grant one, the official jar and its hash and the version among it, happens here. Before this, every launcher did that ritual itself, and the sign-in form it built carried the player's operating system, their Java version and the path Java sits at, which on a Linux install carries their own name in it. None of that leaves a player's machine now.
 
