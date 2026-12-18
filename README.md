@@ -90,13 +90,15 @@ The binary is static, so the machine it runs on needs nothing installed:
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
+A machine is given a published release rather than a local build:
+
 ```
-install -m755 target/x86_64-unknown-linux-musl/release/smartycraft-api-bridge /usr/local/bin/
-install -D -m644 deploy/smartycraft-api-bridge.service /etc/systemd/system/
-install -D -m644 config.example.json /etc/smartycraft-api-bridge/config.json
-install -D -m644 deploy/scbridge-upstream.conf /etc/nginx/snippets/
-install -D -m644 deploy/nginx-bridge.conf /etc/nginx/sites-available/
+deploy/install.sh v0.1.4
 ```
+
+A release carries the binary together with the systemd unit, the nginx configuration and the starting config, all listed in its `SHA256SUMS` and covered by its provenance statement. The installer takes every one of them from the release and checks each hash, puts the previous nginx files back if `nginx -t` refuses the new ones, restarts the service onto the new binary and puts the previous one back if it does not stay up. The starting config is written only where there is none, so a machine's own routes survive every release.
+
+`deploy/deploy-user.sh` sets up the deploy key a release workflow installs through. It is run again by hand whenever `install.sh` or `bridge-deploy` changes, because the copy of the installer on the machine is what a release runs.
 
 The service runs as its own unprivileged user and binds nothing below 1024.
 
@@ -109,13 +111,13 @@ What is checkable:
 - the source is here, and the whole thing is two files of code and one nginx configuration
 - every release is built by CI from a tagged commit, and its binary carries a signed provenance statement tying it to that commit and that workflow, which `gh attestation verify` checks
 - the release publishes the binary's sha256 beside it
-- the machine serves what it is running at `/.well-known/bridge`, so the version and the hash can be compared with the release without asking whoever runs it
-- `deploy/install.sh` installs the published asset and refuses one whose hash does not match, so nothing between the tag and the running process is done by hand
+- the machine serves what it is running at `/.well-known/bridge`: the version, the hash of the running process's binary, and the hashes of the unit and nginx files as installed, so each can be compared with the release without asking whoever runs it
+- `deploy/install.sh` installs the published assets and refuses any whose hash does not match, so nothing between the tag and the running process is done by hand
 
 What that does not cover, plainly:
 
 - the file at `/.well-known/bridge` is written by the machine, so a machine in the wrong hands can lie in it. It catches a stale deploy and an honest mistake, not a determined operator.
-- nothing proves what nginx is configured with at this moment. The configuration is in this repository, which is intent rather than measurement.
+- the configuration hashes are of the files on disk. They show which nginx configuration was installed and accepted, not that nothing was changed by hand around it.
 - a release build here is not bit for bit reproducible, so what ties the binary to the source is the attestation, not a rebuild anyone can repeat.
 
 The one guarantee that needs no trust at all: direct stays the default, and the bridge is something a player turns on. Anyone who can reach SmartyCraft has no reason to send a byte through this.

@@ -38,25 +38,39 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
 
+      # The configuration nginx and systemd read is published with the binary and installed from
+      # the release like it, so the machine never runs one tag's binary under another tag's nginx.
       - name: Collect
         id: collect
         run: |
           mkdir -p dist
           install -m755 target/x86_64-unknown-linux-musl/release/smartycraft-api-bridge dist/
+          install -m644 deploy/smartycraft-api-bridge.service deploy/scbridge-upstream.conf \
+              deploy/nginx-bridge.conf config.example.json dist/
           cd dist
-          sha256sum smartycraft-api-bridge > SHA256SUMS
+          sha256sum smartycraft-api-bridge smartycraft-api-bridge.service scbridge-upstream.conf \
+              nginx-bridge.conf config.example.json > SHA256SUMS
           cat SHA256SUMS
 
       - name: Provenance
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/smartycraft-api-bridge
+          subject-path: |
+            dist/smartycraft-api-bridge
+            dist/smartycraft-api-bridge.service
+            dist/scbridge-upstream.conf
+            dist/nginx-bridge.conf
+            dist/config.example.json
 
       - name: Publish
         uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/smartycraft-api-bridge
+            dist/smartycraft-api-bridge.service
+            dist/scbridge-upstream.conf
+            dist/nginx-bridge.conf
+            dist/config.example.json
             dist/SHA256SUMS
           generate_release_notes: true
 
@@ -77,8 +91,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern smartycraft-api-bridge --dir .
-          gh attestation verify smartycraft-api-bridge --repo "$GITHUB_REPOSITORY"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir release
+          cd release
+          sha256sum --check --strict SHA256SUMS
+          for f in $(cut -d' ' -f3 SHA256SUMS); do
+              gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          done
 
       # Into a per-job agent that goes with the job, rather than onto the disk of the runner.
       - uses: webfactory/ssh-agent@v0.10.0
@@ -97,12 +115,20 @@ jobs:
       - name: Install the release
         run: ssh "${{ secrets.BRIDGE_DEPLOY_HOST }}" "$GITHUB_REF_NAME"
 
+      # The binary's hash is the running process's, and each configuration file's is the installed
+      # copy's, so a process left on an old binary or an nginx file left from an old tag fails here.
       - name: The machine says it is running what was published
         run: |
-          want="$GITHUB_REF_NAME"
           got="$(curl -fsS --retry 5 --retry-delay 3 https://smartycraft-api-bridge.hivens.dev/.well-known/bridge)"
           echo "$got"
-          printf '%s' "$got" | grep -q "\"version\": \"$want\"" ||
-              { echo "the machine reports a version other than $want"; exit 1; }
-          printf '%s' "$got" | grep -q "$(sha256sum smartycraft-api-bridge | cut -d' ' -f1)" ||
-              { echo "the machine reports a hash other than this release's"; exit 1; }
+          sum() { grep "  $1\$" release/SHA256SUMS | cut -d' ' -f1; }
+          fail=0
+          [ "$(jq -r .version <<< "$got")" = "$GITHUB_REF_NAME" ] ||
+              { echo "the machine reports a version other than $GITHUB_REF_NAME"; fail=1; }
+          [ "$(jq -r .sha256 <<< "$got")" = "$(sum smartycraft-api-bridge)" ] ||
+              { echo "the machine runs a binary other than this release's"; fail=1; }
+          for f in smartycraft-api-bridge.service scbridge-upstream.conf nginx-bridge.conf; do
+              [ "$(jq -r --arg f "$f" '.files[$f] // empty' <<< "$got")" = "$(sum "$f")" ] ||
+                  { echo "the machine reports a $f other than this release's"; fail=1; }
+          done
+          exit "$fail"

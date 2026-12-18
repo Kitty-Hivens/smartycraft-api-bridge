@@ -34,12 +34,11 @@ id -u "$USER_NAME" > /dev/null 2>&1 ||
 install -m 755 "$HERE/bridge-deploy" /usr/local/sbin/bridge-deploy
 install -m 755 "$HERE/install.sh" /usr/local/sbin/bridge-install
 
-# The installer reads the unit and the nginx pieces from beside itself, and the starting config
-# from one directory up, so they are placed where it will look.
-for f in smartycraft-api-bridge.service scbridge-upstream.conf nginx-bridge.conf; do
-    install -m 644 "$HERE/$f" "/usr/local/sbin/$f"
-done
-install -m 644 "$HERE/../config.example.json" /usr/local/config.example.json
+# The installer takes the unit, the nginx pieces and the starting config from the release it
+# installs. Copies an older installer read from beside itself are removed, so nothing stale is left
+# where it looks like the configuration in use.
+rm -f /usr/local/sbin/smartycraft-api-bridge.service /usr/local/sbin/scbridge-upstream.conf \
+    /usr/local/sbin/nginx-bridge.conf /usr/local/config.example.json
 
 # One rule, one path, no arguments matched by pattern: the wrapper checks the tag before this is
 # reached, and a sudoers wildcard is a worse place to decide what a tag looks like.
