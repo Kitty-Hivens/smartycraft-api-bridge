@@ -22,6 +22,50 @@ The forwarded half is configuration rather than code because nginx already holds
 
 The paths it carries are an allow list, taken from the code that calls them rather than from the site. Anything not named answers 404.
 
+## The `/v1` surface
+
+Any client may use it, not only Nexira: it is SmartyCraft's API with the ritual done here, and the answers are shapes of ours rather than theirs. Everything is JSON over HTTPS at `https://smartycraft-api-bridge.hivens.dev`. A field this table does not name may be added later, so a client ignores fields it does not know.
+
+| Call                    | Asks                                                                 | Answers                                         |
+|-------------------------|----------------------------------------------------------------------|-------------------------------------------------|
+| `POST /v1/session`      | `{"login", "password", "server"}`, `server` defaults to `Industrial` | a sign-in, see below                            |
+| `POST /v1/session/code` | `{"continuation", "code"}`                                           | a sign-in, see below                            |
+| `GET /v1/news?page=N`   | a page of the news archive, from 1                                   | `{"page", "totalPages", "fallback", "entries"}` |
+| `GET /v1/player/<name>` | a player by name, no session needed                                  | `{"clanRole", "skin", "cape"}`                  |
+| `PUT /v1/player/skin`   | the PNG as the body, `Authorization: Bearer <ticket>`                | `{"state": "accepted"}` or a refusal            |
+| `PUT /v1/player/cape`   | the same, for the cape                                               | the same                                        |
+
+A sign-in answers one of three states:
+
+| `state`      | With it        | Means                                                                                         |
+|--------------|----------------|-----------------------------------------------------------------------------------------------|
+| `signed-in`  | `session`      | done                                                                                          |
+| `needs-code` | `continuation` | the account has a second factor: send the code with this value within five minutes            |
+| `refused`    | `reason`       | `login`, `password`, `not-activated`, `virtual`, `server`, and for a code `code` or `expired` |
+
+A wrong code answers `code` and may be typed again against the same continuation. `expired` means the flow is over and only a fresh sign-in goes on.
+
+`session` carries `playerName`, `uuid`, `token` (what the game is handed as its access token), `ticket`, `hd`, `money`, `clan`, `cape`, `skinChangedAt`, `capeChangedAt` and `files`. The `ticket` is what an upload carries back as its bearer. It is not stored here: it is the account's session id and login together, which is why this service needs no table of who is signed in.
+
+A news entry carries `id`, `title`, `views`, `postedAt` (Unix seconds, 0 where none was readable), `image` and `thumbnail`, both addresses on this service. `fallback` is true where the archive could not be read and the dashboard's few entries stand in for page one.
+
+`clanRole` is `leader`, `member`, `none` or `unknown`, the last for a page that could not be read as a profile. `skin` and `cape` are addresses on this service and not a promise that a picture is there: a name with none answers 404. A cape is not tied to the clan standing, since one set while leading a clan stays on the account after the player leaves it.
+
+An upload refused answers `{"state": "refused", "reason"}` with `size`, `format`, `hd` or `refused`.
+
+The other answers:
+
+| Status | Body                                                   | Means                                                                                                                    |
+|--------|--------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| 400    | `{"state": "refused", "reason": "malformed"}`          | a request or a body that does not read                                                                                   |
+| 400    | `{"state": "refused", "reason": "format"}`             | an upload with an empty body                                                                                             |
+| 401    | `{"state": "refused", "reason": "no ticket"}`          | an upload without a ticket, or with one that does not read                                                               |
+| 404    | `{"state": "refused", "reason": "no such call"}`       | a call this surface does not have                                                                                        |
+| 404    | `{"state": "refused", "reason": "no such player"}`     | a player call with an empty name or a name with a slash in it                                                            |
+| 503    | `{"state": "upstream-unreadable", "detail": "<call>"}` | SmartyCraft answered something this service cannot read, which is a deploy here to fix and nothing the client can change |
+
+Each address may make 30 calls a minute, with a burst of 10.
+
 ## What it keeps
 
 Nothing is written down. No connection is recorded, no address is kept, and the only lines the service prints are about itself: a listener that came up, a server that would not take a connection, and the two counts it reports when it stops.
@@ -67,16 +111,16 @@ An opening the bridge does not understand, a pre-1.7 ping among them, is carried
 }
 ```
 
-| Key                    | Means                                                                      |
-|------------------------|----------------------------------------------------------------------------|
-| `bind`                 | the address every game listener binds to                                   |
-| `handshake_timeout_ms` | how long a connection has to say something before it is dropped            |
-| `api_port`             | the loopback port the API answers on, which nginx is in front of           |
-| `upstream`             | where SmartyCraft answers, so a staging one is named rather than compiled in |
+| Key                    | Means                                                                                 |
+|------------------------|---------------------------------------------------------------------------------------|
+| `bind`                 | the address every game listener binds to                                              |
+| `handshake_timeout_ms` | how long a connection has to say something before it is dropped                       |
+| `api_port`             | the loopback port the API answers on, which nginx is in front of                      |
+| `upstream`             | where SmartyCraft answers, so a staging one is named rather than compiled in          |
 | `public`               | this service's own address, which every picture a launcher is handed is built against |
-| `upstream_timeout_ms`  | how long one call upstream has                                             |
-| `routes[].listen_port` | the port this bridge answers on                                            |
-| `routes[].upstream`    | the server as `host:port`                                                  |
+| `upstream_timeout_ms`  | how long one call upstream has                                                        |
+| `routes[].listen_port` | the port this bridge answers on                                                       |
+| `routes[].upstream`    | the server as `host:port`                                                             |
 
 The API binds the loopback and nothing else, whatever `bind` says. A password crosses that port, and nginx holds the certificate that makes it safe to carry at all.
 
