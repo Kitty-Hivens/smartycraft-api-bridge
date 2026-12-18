@@ -33,6 +33,13 @@ pub struct Page {
     pub fallback: bool,
 }
 
+/// One player as their public page and the site's picture paths describe them.
+pub struct Player {
+    pub role: ClanRole,
+    pub skin: String,
+    pub cape: String,
+}
+
 /// Where a player stands in a clan, which is what the cape upload is gated on.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClanRole {

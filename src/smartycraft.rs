@@ -334,8 +334,12 @@ impl Upstream {
         })
     }
 
-    /// Where a player stands in a clan, off their public profile, and where their skin is.
-    pub async fn player(&self, nick: &str) -> Result<(crate::site::ClanRole, String), Fault> {
+    /// Where a player stands in a clan, off their public profile, and where their skin and cape are.
+    ///
+    /// The cape is an address and not a promise that one is there, the same as the skin: their site keeps
+    /// the picture by name and answers 404 for a name with none. It is also not tied to the clan standing.
+    /// A cape set while leading a clan stays at that address after the player leaves it.
+    pub async fn player(&self, nick: &str) -> Result<crate::site::Player, Fault> {
         let url = format!("{}/player_{}", self.base, urlencode(nick));
         let html = self
             .client
@@ -349,8 +353,12 @@ impl Upstream {
             .text()
             .await
             .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?;
-        let skin = format!("{}/skins/{}.png", self.public, urlencode(nick));
-        Ok((crate::site::clan_role(&html, nick), skin))
+        let name = urlencode(nick);
+        Ok(crate::site::Player {
+            role: crate::site::clan_role(&html, nick),
+            skin: format!("{}/skins/{name}.png", self.public),
+            cape: format!("{}/cloaks/{name}.png", self.public),
+        })
     }
 
     /// Their dashboard call, which is gated on the launcher hash and refreshes it on UPDATE.

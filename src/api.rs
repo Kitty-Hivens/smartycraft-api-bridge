@@ -215,16 +215,17 @@ async fn route(
                 );
             }
             match upstream.player(nick).await {
-                Ok((role, skin)) => (
+                Ok(player) => (
                     200,
                     serde_json::json!({
-                        "clanRole": match role {
+                        "clanRole": match player.role {
                             crate::site::ClanRole::Leader => "leader",
                             crate::site::ClanRole::NotLeader => "member",
                             crate::site::ClanRole::NoClan => "none",
                             crate::site::ClanRole::Unknown => "unknown",
                         },
-                        "skin": skin,
+                        "skin": player.skin,
+                        "cape": player.cape,
                     }),
                 ),
                 Err(fault) => faulted("the player page", fault),
