@@ -1,10 +1,10 @@
 # smartycraft-api-bridge
 
-Carries SmartyCraft connections for players whose provider does not route to them.
+Carries SmartyCraft connections for Nexira, and answers SmartyCraft's API in a shape of its own for any client.
 
-SmartyCraft's site, its sign-in and its game servers all answer on one address, and that address is unreachable for part of the audience. It answers normally from a server elsewhere. This is that server's half: a named route, under our own domain, that a player turns on instead of reaching for a VPN.
+SmartyCraft's site, its sign-in and its game servers all answer on one address, and that address is unreachable for part of the audience. It answers normally from a server elsewhere. This is that server's half, under our own domain.
 
-The bridge is the route the launcher takes, with the direct path as its fallback: when SmartyCraft changes something or goes down, the direct path breaks exactly as this does, and this is the one place it can be repaired without a release. The mode that is not shared, this machine failing while SmartyCraft is up, is what the fallback answers.
+Nexira has no other route. It signs in, reads the news and players and uploads a skin through this service and nowhere else, whether or not a player's provider reaches SmartyCraft. When SmartyCraft changes something, this is the one place it can be repaired without a release of the launcher. The cost is the other side of the same choice: this machine down is SmartyCraft down for every Nexira player. The one thing Nexira still fetches from SmartyCraft itself is a player's skin and cape picture, and only when this machine cannot be reached.
 
 ## What it carries
 
@@ -152,7 +152,7 @@ A service that carries somebody's sign-in cannot ask to be believed, so "nothing
 
 What is checkable:
 
-- the source is here, and the whole thing is two files of code and one nginx configuration
+- the source is here, and the whole thing is five files of code and one nginx configuration
 - every release is built by CI from a tagged commit, and its binary carries a signed provenance statement tying it to that commit and that workflow, which `gh attestation verify` checks
 - the release publishes the binary's sha256 beside it
 - the machine serves what it is running at `/.well-known/bridge`: the version, the hash of the running process's binary, and the hashes of the unit and nginx files as installed, so each can be compared with the release without asking whoever runs it
@@ -164,7 +164,7 @@ What that does not cover, plainly:
 - the configuration hashes are of the files on disk. They show which nginx configuration was installed and accepted, not that nothing was changed by hand around it.
 - a release build here is not bit for bit reproducible, so what ties the binary to the source is the attestation, not a rebuild anyone can repeat.
 
-The one guarantee that needs no trust at all: direct stays the default, and the bridge is something a player turns on. Anyone who can reach SmartyCraft has no reason to send a byte through this.
+What none of this changes: every Nexira player who signs in to SmartyCraft goes through this service, so the checks above are the whole of what stands between them and having to take it on trust. That is why the service keeps nothing, and why the game half stays a pipe.
 
 ## Tests
 
