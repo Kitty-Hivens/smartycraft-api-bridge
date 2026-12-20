@@ -33,6 +33,10 @@
     {
       "listen_port": 25572,
       "upstream": "www.smartycraft.ru:25572"
+    },
+    {
+      "listen_port": 25672,
+      "upstream": "www.smartycraft.ru:25672"
     }
   ]
 }

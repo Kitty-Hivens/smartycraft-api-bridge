@@ -259,12 +259,10 @@ async fn carry(
         .await
         .map_err(|_| "a connection sent no handshake".to_string())??;
 
-    let upstream = TcpStream::connect((target.host.as_str(), target.port))
-        .await
-        .map_err(|reason| {
-            counts.refused.fetch_add(1, Ordering::Relaxed);
-            format!("will not take connections: {reason}")
-        })?;
+    let upstream = connect(target).await.map_err(|reason| {
+        counts.refused.fetch_add(1, Ordering::Relaxed);
+        format!("will not take connections: {reason}")
+    })?;
     let _ = upstream.set_nodelay(true);
     let (mut upstream_read, mut upstream_write) = upstream.into_split();
 
@@ -286,6 +284,36 @@ async fn carry(
     };
     tokio::join!(up, down);
     Ok(())
+}
+
+/// How long one address of a server has to accept before the next one is tried.
+///
+/// A server may answer on one family and drop the other without refusing it: 25672 takes IPv4 and
+/// lets an IPv6 SYN go unanswered. Tried in turn with nothing but the kernel's own limit, the IPv6
+/// address held a connection for two minutes, longer than a game client waits.
+const CONNECT_PER_ADDRESS: Duration = Duration::from_secs(3);
+
+async fn connect(target: &Target) -> Result<TcpStream, String> {
+    let addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
+        .await
+        .map_err(|reason| format!("the name does not resolve: {reason}"))?;
+    connect_any(addresses, CONNECT_PER_ADDRESS).await
+}
+
+/// The first of `addresses` that accepts within `each`, in the resolver's order.
+async fn connect_any(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    each: Duration,
+) -> Result<TcpStream, String> {
+    let mut last = "the name resolves to no address".to_string();
+    for address in addresses {
+        match timeout(each, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(reason)) => last = format!("{address}: {reason}"),
+            Err(_) => last = format!("{address}: no answer in {}s", each.as_secs()),
+        }
+    }
+    Err(last)
 }
 
 /// The bytes to send upstream first: the handshake with the server's own name in it, or nothing
@@ -448,6 +476,33 @@ mod tests {
         let read = timeout(Duration::from_secs(5), client.read_to_end(&mut answer)).await;
         assert!(read.is_ok(), "the bridge held a silent connection open");
         assert!(answer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_gives_way_to_the_next() {
+        let open = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let working = open.local_addr().unwrap();
+        // A port just released refuses, and TEST-NET-1 either drops the SYN or is unreachable: the
+        // two ways an address can fail, and neither may hold the connection.
+        let refused = {
+            let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            closed.local_addr().unwrap()
+        };
+        let silent: SocketAddr = "192.0.2.1:25672".parse().unwrap();
+        let connected = timeout(
+            Duration::from_secs(5),
+            connect_any([silent, refused, working], Duration::from_millis(300)),
+        )
+        .await
+        .expect("an address held the connection past its own limit");
+        assert_eq!(connected.unwrap().peer_addr().unwrap(), working);
+    }
+
+    #[tokio::test]
+    async fn no_address_that_answers_is_a_refusal() {
+        let silent: SocketAddr = "192.0.2.1:25672".parse().unwrap();
+        let result = connect_any([silent], Duration::from_millis(300)).await;
+        assert!(result.is_err());
     }
 
     #[test]

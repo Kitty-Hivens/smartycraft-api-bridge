@@ -94,6 +94,8 @@ skyblock.smartycraft.ru:25571  ->  smartycraft-api-bridge.hivens.dev:25571
 
 An opening the bridge does not understand, a pre-1.7 ping among them, is carried as it came rather than guessed at.
 
+The server's name is resolved per connection and its addresses are tried in turn, each given three seconds. A server may take one address family and leave the other unanswered (25672 takes IPv4 only), and without a limit per address that one would hold the connection past the point a game client gives up.
+
 ## Configuration
 
 `config.json`, read at start. A server is added or moved by editing it, with no release anywhere.
@@ -168,4 +170,4 @@ What none of this changes: every Nexira player who signs in to SmartyCraft goes 
 
 ## Tests
 
-`cargo test` covers the protocol by hand and the whole path through a listener: the server is told its own name, a second packet sent in the same write arrives, a Forge marker survives, an opening that is not a handshake is carried untouched, and a connection that says nothing is dropped rather than held.
+`cargo test` covers the protocol by hand and the whole path through a listener: the server is told its own name, a second packet sent in the same write arrives, a Forge marker survives, an opening that is not a handshake is carried untouched, an address that refuses or stays silent gives way to the next, and a connection that says nothing is dropped rather than held.
