@@ -293,24 +293,37 @@ async fn carry(
 /// address held a connection for two minutes, longer than a game client waits.
 const CONNECT_PER_ADDRESS: Duration = Duration::from_secs(3);
 
+/// How long the last address has, with no other left to give way to. The kernel sends a lost SYN
+/// again after one, three and seven seconds, so a path that loses two of them still connects in
+/// this, where the per-address limit would have given it up.
+const CONNECT_LAST_ADDRESS: Duration = Duration::from_secs(15);
+
 async fn connect(target: &Target) -> Result<TcpStream, String> {
     let addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
         .map_err(|reason| format!("the name does not resolve: {reason}"))?;
-    connect_any(addresses, CONNECT_PER_ADDRESS).await
+    connect_any(addresses, CONNECT_PER_ADDRESS, CONNECT_LAST_ADDRESS).await
 }
 
-/// The first of `addresses` that accepts within `each`, in the resolver's order.
+/// The first of `addresses` that accepts, in the resolver's order: within `each` while another
+/// address is left to try, within `last_one` for the last.
 async fn connect_any(
     addresses: impl IntoIterator<Item = SocketAddr>,
     each: Duration,
+    last_one: Duration,
 ) -> Result<TcpStream, String> {
+    let addresses: Vec<SocketAddr> = addresses.into_iter().collect();
     let mut last = "the name resolves to no address".to_string();
-    for address in addresses {
-        match timeout(each, TcpStream::connect(address)).await {
+    for (index, address) in addresses.iter().enumerate() {
+        let limit = if index + 1 == addresses.len() {
+            last_one
+        } else {
+            each
+        };
+        match timeout(limit, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(reason)) => last = format!("{address}: {reason}"),
-            Err(_) => last = format!("{address}: no answer in {}s", each.as_secs()),
+            Err(_) => last = format!("{address}: no answer in {} ms", limit.as_millis()),
         }
     }
     Err(last)
@@ -491,7 +504,11 @@ mod tests {
         let silent: SocketAddr = "192.0.2.1:25672".parse().unwrap();
         let connected = timeout(
             Duration::from_secs(5),
-            connect_any([silent, refused, working], Duration::from_millis(300)),
+            connect_any(
+                [silent, refused, working],
+                Duration::from_millis(300),
+                Duration::from_millis(300),
+            ),
         )
         .await
         .expect("an address held the connection past its own limit");
@@ -501,8 +518,31 @@ mod tests {
     #[tokio::test]
     async fn no_address_that_answers_is_a_refusal() {
         let silent: SocketAddr = "192.0.2.1:25672".parse().unwrap();
-        let result = connect_any([silent], Duration::from_millis(300)).await;
+        let result = connect_any(
+            [silent],
+            Duration::from_millis(300),
+            Duration::from_millis(300),
+        )
+        .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_last_address_is_given_its_own_longer_limit() {
+        let silent: SocketAddr = "192.0.2.1:25672".parse().unwrap();
+        let started = std::time::Instant::now();
+        let result = connect_any(
+            [silent],
+            Duration::from_millis(100),
+            Duration::from_millis(600),
+        )
+        .await;
+        // A network with no route to TEST-NET-1 refuses at once, and then there is no limit to see.
+        let reason = result.expect_err("TEST-NET-1 accepted a connection");
+        if reason.contains("no answer") {
+            assert!(reason.contains("600 ms"), "{reason}");
+            assert!(started.elapsed() >= Duration::from_millis(550));
+        }
     }
 
     #[test]
