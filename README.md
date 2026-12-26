@@ -20,7 +20,7 @@ The API answers a surface of our own, under `/v1`: signing in, the second factor
 
 The forwarded half is configuration rather than code because nginx already holds the certificate on the machine this runs on. Putting a second process in front of the same sockets would buy nothing. The old sign-in path stays in it for launchers built before the surface existed.
 
-From 26.3 on the game reads no host for its session calls but the address of one document that names every endpoint. nginx answers it at `/minecraft/client`, and it names the calls carried here and the address the skins are on. A client is pointed at it with `-Dminecraft.api.discovery.host=https://smartycraft-api-bridge.hivens.dev/minecraft/client`, and so is a server from 26.3 on that lets SmartyCraft accounts in. Chat reports, telemetry and friends are not in it.
+From 26.3 on the game reads no host for its session calls but the address of one document that names every endpoint. nginx answers it at `/minecraft/client`, and it names the calls carried here and the address the skins are on. A client is pointed at it with `-Dminecraft.api.discovery.host=https://smartycraft-api-bridge.hivens.dev/minecraft/client`, and so is a server from 26.3 on that lets SmartyCraft accounts in. Chat reports, telemetry, friends and a player's attributes are not in it. A server of that kind has to run with `enforce-secure-profile=false`: these accounts have no key to sign the chat with.
 
 The paths it carries are an allow list, taken from the code that calls them rather than from the site. Anything not named answers 404.
 
