@@ -1,6 +1,6 @@
 //! The HTTP half's own surface: what a launcher asks of this service, in shapes of ours.
 //!
-//! Five calls, and none of SmartyCraft's wire format in any of them. A sign-in answers one of three
+//! Six calls, and none of SmartyCraft's wire format in any of them. A sign-in answers one of three
 //! states rather than a status string to switch on, a second factor carries a continuation that means
 //! nothing upstream, and a failure of theirs is `503` with the call named and no body echoed.
 //!
@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
-use crate::smartycraft::{CodeCheck, Fault, Session, SignIn, Upstream};
+use crate::smartycraft::{CodeCheck, Fault, Session, SignIn, Standing, Upstream};
 
 /// How long a demanded code has to arrive before the sign-in behind it is let go of.
 const PENDING_SECONDS: u64 = 300;
@@ -189,6 +189,17 @@ async fn route(
                     }
                 }
             }
+            Err(_) => (400, refused("malformed")),
+        },
+
+        // Whether a session somebody holds still opens a server. Another sign-in would answer that by
+        // ending it, so a client asks here first and signs in only where it is over.
+        ("POST", "/v1/session/check") => match serde_json::from_slice::<CheckAsk>(&request.body) {
+            Ok(ask) => match upstream.standing(&ask.token, &ask.uuid).await {
+                Ok(Standing::Stands) => (200, serde_json::json!({ "state": "stands" })),
+                Ok(Standing::Over) => (200, serde_json::json!({ "state": "over" })),
+                Err(fault) => faulted("the check of a session", fault),
+            },
             Err(_) => (400, refused("malformed")),
         },
 
@@ -458,6 +469,12 @@ impl Request {
 struct SignInAsk {
     login: String,
     password: String,
+}
+
+#[derive(Deserialize)]
+struct CheckAsk {
+    token: String,
+    uuid: String,
 }
 
 #[derive(Deserialize)]

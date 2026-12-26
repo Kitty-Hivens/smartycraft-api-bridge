@@ -28,14 +28,15 @@ The paths it carries are an allow list, taken from the code that calls them rath
 
 Any client may use it, not only Nexira: it is SmartyCraft's API with the ritual done here, and the answers are shapes of ours rather than theirs. Everything is JSON over HTTPS at `https://smartycraft-api-bridge.hivens.dev`. A field this table does not name may be added later, so a client ignores fields it does not know.
 
-| Call                    | Asks                                                  | Answers                                         |
-|-------------------------|-------------------------------------------------------|-------------------------------------------------|
-| `POST /v1/session`      | `{"login", "password"}`                               | a sign-in, see below                            |
-| `POST /v1/session/code` | `{"continuation", "code"}`                            | a sign-in, see below                            |
-| `GET /v1/news?page=N`   | a page of the news archive, from 1                    | `{"page", "totalPages", "fallback", "entries"}` |
-| `GET /v1/player/<name>` | a player by name, no session needed                   | `{"clanRole", "skin", "cape"}`                  |
-| `PUT /v1/player/skin`   | the PNG as the body, `Authorization: Bearer <ticket>` | `{"state": "accepted"}` or a refusal            |
-| `PUT /v1/player/cape`   | the same, for the cape                                | the same                                        |
+| Call                     | Asks                                                  | Answers                                         |
+|--------------------------|-------------------------------------------------------|-------------------------------------------------|
+| `POST /v1/session`       | `{"login", "password"}`                               | a sign-in, see below                            |
+| `POST /v1/session/code`  | `{"continuation", "code"}`                            | a sign-in, see below                            |
+| `POST /v1/session/check` | `{"token", "uuid"}`                                   | `{"state": "stands"}` or `{"state": "over"}`    |
+| `GET /v1/news?page=N`    | a page of the news archive, from 1                    | `{"page", "totalPages", "fallback", "entries"}` |
+| `GET /v1/player/<name>`  | a player by name, no session needed                   | `{"clanRole", "skin", "cape"}`                  |
+| `PUT /v1/player/skin`    | the PNG as the body, `Authorization: Bearer <ticket>` | `{"state": "accepted"}` or a refusal            |
+| `PUT /v1/player/cape`    | the same, for the cape                                | the same                                        |
 
 A sign-in answers one of three states:
 
@@ -44,6 +45,8 @@ A sign-in answers one of three states:
 | `signed-in`  | `session`      | done                                                                                |
 | `needs-code` | `continuation` | the account has a second factor: send the code with this value within five minutes  |
 | `refused`    | `reason`       | `login`, `password`, `not-activated`, `virtual`, and for a code `code` or `expired` |
+
+A sign-in ends the session the account had before it, so a client that holds one asks `check` first. `stands` means that a server would let the player in with it, and `over` that it was ended or never was one. Asking changes nothing. What cannot be told is a 503 like any other answer that cannot be read.
 
 A sign-in names no server: a session opens every server of theirs, and a `server` sent by an older client is not read.
 
@@ -82,7 +85,9 @@ The forwarded half is an nginx forward: the request goes on as it came, with not
 
 **The API half receives passwords, and that is said here rather than implied.** `POST /v1/session` carries a login and a password, because signing in on somebody's behalf means exactly that. The password is hashed the way SmartyCraft demands, sent on in the same request, and dropped. It is not written anywhere, not logged, not cached and not kept in memory past the call. What the service does hold is a sign-in that demanded a code: the session that code unlocks waits in memory for five minutes against an opaque value, because SmartyCraft's own flow answers the code call with a bare status and the session came with the demand. After that, nothing of the player is here. There is no table of who is signed in, by design: what a later call needs comes back from whoever asks, so a restart of this service costs nobody a sign-in and there is no list anywhere to read.
 
-What this half still does not do is look at a game session or a player's files. The three session calls the game makes at every join, the client files and the official jar are forwarded bytes, as they were.
+`POST /v1/session/check` receives the token a game joins with, asks SmartyCraft about it and drops it with the answer.
+
+What this half still does not do is look at a player's files or at a game's own session calls. The three session calls the game makes at every join, the client files and the official jar are forwarded bytes, as they were.
 
 ## The game half
 

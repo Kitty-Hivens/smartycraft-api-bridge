@@ -73,6 +73,15 @@ pub enum CodeCheck {
     Expired,
 }
 
+/// Whether a session opens a server.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// A server of theirs would let the player in with it.
+    Stands,
+    /// It was ended, by a later sign-in or by them, or never was one.
+    Over,
+}
+
 /// A signed-in account. The token is derived here and the chain that derives it stays here.
 #[derive(Clone)]
 pub struct Session {
@@ -201,6 +210,34 @@ impl Upstream {
             // way out is a fresh sign-in, which is what the caller is told.
             _ => CodeCheck::Expired,
         })
+    }
+
+    /// Whether the session behind [token] still stands for the player [uuid].
+    ///
+    /// Asked by a join of a server that does not exist, the one call of theirs that uses a session and
+    /// changes nothing: every signed action does something, and a sign-in ends the session it asks about.
+    pub async fn standing(&self, token: &str, uuid: &str) -> Result<Standing, Fault> {
+        let uuid = uuid.replace('-', "").to_ascii_lowercase();
+        let payload = ask(&JoinAsk {
+            token,
+            uuid: &uuid,
+            server: session_id(),
+        })?;
+        let url = format!("{}/launcher/auth_joinserver.php", self.base);
+        let text = self
+            .client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?
+            .text()
+            .await
+            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?;
+        standing_in(&text, &uuid).ok_or(Fault::Unreadable(
+            "a join answered in no way this service knows",
+        ))
     }
 
     /// Their dashboard, for the news on it. Nothing in it identifies anybody.
@@ -489,6 +526,23 @@ fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, Fault> {
         .map_err(|_| Fault::Unreadable("an answer in a shape this service does not know"))
 }
 
+/// What a join was answered with, or nothing where it is none of the answers they are known to give.
+///
+/// Measured, since the status is 200 for all of them: the player's profile for a session that stands,
+/// an error in JSON for one that was ended, and bare words for one that never was.
+fn standing_in(text: &str, uuid: &str) -> Option<Standing> {
+    let text = text.trim();
+    if text == "Bad UUID" {
+        return Some(Standing::Over);
+    }
+    let answer: JoinAnswer = parse(text).ok()?;
+    if answer.error.as_deref() == Some("Bad session") {
+        return Some(Standing::Over);
+    }
+    let id = answer.id?.replace('-', "").to_ascii_lowercase();
+    (!uuid.is_empty() && id == uuid).then_some(Standing::Stands)
+}
+
 /// `MD5(timeBucket | uid | login | ...)`, their signature over a signed action.
 fn signature(parts: &[&str]) -> String {
     md5_hex(parts.join("|").as_bytes())
@@ -619,6 +673,17 @@ struct TwoAuthAsk<'a> {
     code: &'a str,
 }
 
+/// What a game sends as it joins a server.
+#[derive(Serialize)]
+struct JoinAsk<'a> {
+    #[serde(rename = "accessToken")]
+    token: &'a str,
+    #[serde(rename = "selectedProfile")]
+    uuid: &'a str,
+    #[serde(rename = "serverId")]
+    server: String,
+}
+
 #[derive(Serialize)]
 struct UploadAsk<'a> {
     login: &'a str,
@@ -679,6 +744,12 @@ struct LoginAnswer {
 #[derive(Deserialize)]
 struct StatusAnswer {
     status: String,
+}
+
+#[derive(Deserialize)]
+struct JoinAnswer {
+    id: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -767,6 +838,41 @@ mod tests {
             None,
             read_ticket(&write_ticket("", "Steve")),
             "half a ticket is no ticket"
+        );
+    }
+
+    #[test]
+    fn a_join_says_whether_the_session_stands_by_what_is_in_its_answer() {
+        let uuid = "1e86dc3ad14dc24f4706915bb7d8593a";
+        for (text, means) in [
+            (
+                r#"{"id":"1e86dc3ad14dc24f4706915bb7d8593a","name":"Steve"}"#,
+                Some(Standing::Stands),
+            ),
+            (
+                r#"{"id":"1E86DC3A-D14D-C24F-4706-915BB7D8593A","name":"Steve"}"#,
+                Some(Standing::Stands),
+            ),
+            (
+                r#"{"error":"Bad session","errorMessage":"Bad session"}"#,
+                Some(Standing::Over),
+            ),
+            ("Bad UUID\n", Some(Standing::Over)),
+            // Somebody else's profile, a request they could not read, a page in place of an answer.
+            (
+                r#"{"id":"00000000000000000000000000000000","name":"Alex"}"#,
+                None,
+            ),
+            (r#"{"error":"Bad data","errorMessage":"Bad data"}"#, None),
+            ("<html>Bad session</html>", None),
+            ("", None),
+        ] {
+            assert_eq!(means, standing_in(text, uuid), "{text}");
+        }
+        assert_eq!(
+            None,
+            standing_in(r#"{"id":"","name":""}"#, ""),
+            "nobody is not somebody"
         );
     }
 
