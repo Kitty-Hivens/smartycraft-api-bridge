@@ -3,7 +3,7 @@
 //! All of this used to live in Nexira: the MD5 of the official jar that proves a version, the
 //! twelve-field login form built out of whatever machine the person was sitting at, the `check=`
 //! signature over a ten-second time bucket, and the AES session that becomes the game's token. It is
-//! here now, so a player sends a login, a password and a world, and nothing about their machine.
+//! here now, so a player sends a login and a password, and nothing about their machine.
 //!
 //! Nothing is written down. The launcher hash is held in memory for the life of the process, and what
 //! a sign-in needs after a second factor comes back from whoever asks rather than being kept here.
@@ -19,6 +19,10 @@ use tokio::sync::RwLock;
 
 /// Their constants, recovered from their own launcher. Not secrets: anybody with that binary has them.
 mod theirs {
+    /// Their login form names a server and refuses one it does not know. The session it grants opens
+    /// every server of theirs, so which one is named decides nothing and nobody here is asked for it.
+    pub const SERVER: &str = "Industrial";
+
     /// The version this presents itself as. Theirs to rotate, ours to follow without a release.
     pub const MIMIC_VERSION: &str = "3.6.5";
     /// MD5 of `smartycraft.jar` when this was last checked. A stale one answers UPDATE and is refreshed.
@@ -135,17 +139,12 @@ impl Upstream {
     }
 
     /// Signs in. The password crosses as the MD5 they store, which is their scheme and not a choice.
-    pub async fn sign_in(
-        &self,
-        login: &str,
-        password: &str,
-        server: &str,
-    ) -> Result<SignIn, Fault> {
+    pub async fn sign_in(&self, login: &str, password: &str) -> Result<SignIn, Fault> {
         let payload = ask(&LoginAsk {
             session: session_id(),
             login,
             password: md5_hex(password.as_bytes()),
-            server,
+            server: theirs::SERVER,
             // Random, and theirs to ignore. It was a random value on the player's machine before too,
             // so nothing about them was ever in this field and nothing is now.
             mac: random_mac(),
@@ -172,7 +171,8 @@ impl Upstream {
             "PASSWORD" => Ok(SignIn::Refused("password")),
             "ACTIVE" => Ok(SignIn::Refused("not-activated")),
             "VIRTUAL" => Ok(SignIn::Refused("virtual")),
-            "SERVER" => Ok(SignIn::Refused("server")),
+            // The name is ours, so this is a deploy here and nothing the player can change.
+            "SERVER" => Err(Fault::Unreadable("a server name they no longer know")),
             _ => Err(Fault::Unreadable(
                 "a sign-in status this service does not know",
             )),

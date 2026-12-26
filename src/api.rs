@@ -140,10 +140,7 @@ async fn route(
 ) -> (u16, serde_json::Value) {
     match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/v1/session") => match serde_json::from_slice::<SignInAsk>(&request.body) {
-            Ok(ask) => match upstream
-                .sign_in(&ask.login, &ask.password, &ask.server)
-                .await
-            {
+            Ok(ask) => match upstream.sign_in(&ask.login, &ask.password).await {
                 Ok(SignIn::Done(session)) => (200, signed_in(&session)),
                 Ok(SignIn::NeedsCode(session)) => {
                     let continuation = pending.hold(session).await;
@@ -461,12 +458,6 @@ impl Request {
 struct SignInAsk {
     login: String,
     password: String,
-    #[serde(default = "default_world")]
-    server: String,
-}
-
-fn default_world() -> String {
-    "Industrial".to_string()
 }
 
 #[derive(Deserialize)]

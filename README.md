@@ -28,22 +28,24 @@ The paths it carries are an allow list, taken from the code that calls them rath
 
 Any client may use it, not only Nexira: it is SmartyCraft's API with the ritual done here, and the answers are shapes of ours rather than theirs. Everything is JSON over HTTPS at `https://smartycraft-api-bridge.hivens.dev`. A field this table does not name may be added later, so a client ignores fields it does not know.
 
-| Call                    | Asks                                                                 | Answers                                         |
-|-------------------------|----------------------------------------------------------------------|-------------------------------------------------|
-| `POST /v1/session`      | `{"login", "password", "server"}`, `server` defaults to `Industrial` | a sign-in, see below                            |
-| `POST /v1/session/code` | `{"continuation", "code"}`                                           | a sign-in, see below                            |
-| `GET /v1/news?page=N`   | a page of the news archive, from 1                                   | `{"page", "totalPages", "fallback", "entries"}` |
-| `GET /v1/player/<name>` | a player by name, no session needed                                  | `{"clanRole", "skin", "cape"}`                  |
-| `PUT /v1/player/skin`   | the PNG as the body, `Authorization: Bearer <ticket>`                | `{"state": "accepted"}` or a refusal            |
-| `PUT /v1/player/cape`   | the same, for the cape                                               | the same                                        |
+| Call                    | Asks                                                  | Answers                                         |
+|-------------------------|-------------------------------------------------------|-------------------------------------------------|
+| `POST /v1/session`      | `{"login", "password"}`                               | a sign-in, see below                            |
+| `POST /v1/session/code` | `{"continuation", "code"}`                            | a sign-in, see below                            |
+| `GET /v1/news?page=N`   | a page of the news archive, from 1                    | `{"page", "totalPages", "fallback", "entries"}` |
+| `GET /v1/player/<name>` | a player by name, no session needed                   | `{"clanRole", "skin", "cape"}`                  |
+| `PUT /v1/player/skin`   | the PNG as the body, `Authorization: Bearer <ticket>` | `{"state": "accepted"}` or a refusal            |
+| `PUT /v1/player/cape`   | the same, for the cape                                | the same                                        |
 
 A sign-in answers one of three states:
 
-| `state`      | With it        | Means                                                                                         |
-|--------------|----------------|-----------------------------------------------------------------------------------------------|
-| `signed-in`  | `session`      | done                                                                                          |
-| `needs-code` | `continuation` | the account has a second factor: send the code with this value within five minutes            |
-| `refused`    | `reason`       | `login`, `password`, `not-activated`, `virtual`, `server`, and for a code `code` or `expired` |
+| `state`      | With it        | Means                                                                               |
+|--------------|----------------|-------------------------------------------------------------------------------------|
+| `signed-in`  | `session`      | done                                                                                |
+| `needs-code` | `continuation` | the account has a second factor: send the code with this value within five minutes  |
+| `refused`    | `reason`       | `login`, `password`, `not-activated`, `virtual`, and for a code `code` or `expired` |
+
+A sign-in names no server: a session opens every server of theirs, and a `server` sent by an older client is not read.
 
 A wrong code answers `code` and may be typed again against the same continuation. `expired` means the flow is over and only a fresh sign-in goes on.
 
