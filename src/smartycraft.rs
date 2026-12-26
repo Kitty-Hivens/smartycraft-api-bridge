@@ -235,7 +235,7 @@ impl Upstream {
             .text()
             .await
             .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?;
-        standing_in(&text, &uuid).ok_or(Fault::Unreadable(
+        standing_in(&text).ok_or(Fault::Unreadable(
             "a join answered in no way this service knows",
         ))
     }
@@ -528,9 +528,11 @@ fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, Fault> {
 
 /// What a join was answered with, or nothing where it is none of the answers they are known to give.
 ///
-/// Measured, since the status is 200 for all of them: the player's profile for a session that stands,
-/// an error in JSON for one that was ended, and bare words for one that never was.
-fn standing_in(text: &str, uuid: &str) -> Option<Standing> {
+/// Measured, since the status is 200 for all of them: a profile for a session that stands, an error in
+/// JSON for one that was ended, and bare words for one that never was. The id of that profile is not
+/// the uuid a sign-in answers with, one account has two of them, so the two are not compared: a uuid
+/// that is not the session's is refused with the bare words.
+fn standing_in(text: &str) -> Option<Standing> {
     let text = text.trim();
     if text == "Bad UUID" {
         return Some(Standing::Over);
@@ -539,8 +541,8 @@ fn standing_in(text: &str, uuid: &str) -> Option<Standing> {
     if answer.error.as_deref() == Some("Bad session") {
         return Some(Standing::Over);
     }
-    let id = answer.id?.replace('-', "").to_ascii_lowercase();
-    (!uuid.is_empty() && id == uuid).then_some(Standing::Stands)
+    let named = |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
+    (answer.error.is_none() && named(&answer.id) && named(&answer.name)).then_some(Standing::Stands)
 }
 
 /// `MD5(timeBucket | uid | login | ...)`, their signature over a signed action.
@@ -749,6 +751,7 @@ struct StatusAnswer {
 #[derive(Deserialize)]
 struct JoinAnswer {
     id: Option<String>,
+    name: Option<String>,
     error: Option<String>,
 }
 
@@ -843,14 +846,9 @@ mod tests {
 
     #[test]
     fn a_join_says_whether_the_session_stands_by_what_is_in_its_answer() {
-        let uuid = "1e86dc3ad14dc24f4706915bb7d8593a";
         for (text, means) in [
             (
                 r#"{"id":"1e86dc3ad14dc24f4706915bb7d8593a","name":"Steve"}"#,
-                Some(Standing::Stands),
-            ),
-            (
-                r#"{"id":"1E86DC3A-D14D-C24F-4706-915BB7D8593A","name":"Steve"}"#,
                 Some(Standing::Stands),
             ),
             (
@@ -858,22 +856,15 @@ mod tests {
                 Some(Standing::Over),
             ),
             ("Bad UUID\n", Some(Standing::Over)),
-            // Somebody else's profile, a request they could not read, a page in place of an answer.
-            (
-                r#"{"id":"00000000000000000000000000000000","name":"Alex"}"#,
-                None,
-            ),
+            // A request they could not read, a profile of nobody, a page in place of an answer.
             (r#"{"error":"Bad data","errorMessage":"Bad data"}"#, None),
+            (r#"{"id":"","name":""}"#, None),
+            ("{}", None),
             ("<html>Bad session</html>", None),
             ("", None),
         ] {
-            assert_eq!(means, standing_in(text, uuid), "{text}");
+            assert_eq!(means, standing_in(text), "{text}");
         }
-        assert_eq!(
-            None,
-            standing_in(r#"{"id":"","name":""}"#, ""),
-            "nobody is not somebody"
-        );
     }
 
     #[test]
