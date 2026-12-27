@@ -105,7 +105,7 @@ An opening the bridge does not understand, a pre-1.7 ping among them, is carried
 
 The server's name is resolved per connection and its addresses are tried in turn, each given three seconds. A server may take one address family and leave the other unanswered (25672 takes IPv4 only), and without a limit per address that one would hold the connection past the point a game client gives up.
 
-A voice chat speaks UDP on the port the game speaks TCP on. A route with `"udp": true` carries those datagrams as well: each address that sends gets a socket of its own towards the server, and what comes back on it goes to that address. A sender that has been quiet for a minute is let go, one the server never answered after ten seconds, and a route carries 512 at once. The addresses are held in memory for that long and written nowhere.
+A voice chat speaks UDP, on the port the game speaks TCP on or on one of its own. A route with `"udp": true` carries datagrams as well as the game, and with `"tcp": false` beside it nothing but datagrams: each address that sends gets a socket of its own towards the server, and what comes back on it goes to that address. A sender that has been quiet for a minute is let go, one the server never answered after ten seconds, which the server's addresses share, and a route carries 512 at once. The addresses are held in memory for that long and written nowhere.
 
 ## Configuration
 
@@ -134,11 +134,12 @@ A voice chat speaks UDP on the port the game speaks TCP on. A route with `"udp":
 | `upstream_timeout_ms`  | how long one call upstream has                                                        |
 | `routes[].listen_port` | the port this bridge answers on                                                       |
 | `routes[].upstream`    | the server as `host:port`                                                             |
-| `routes[].udp`         | `true` carries the datagrams on that port too, for a voice chat, `false` by default   |
+| `routes[].tcp`         | `false` carries no game on that port, `true` by default                               |
+| `routes[].udp`         | `true` carries datagrams on that port, for a voice chat, `false` by default           |
 
 The API binds the loopback and nothing else, whatever `bind` says. A password crosses that port, and nginx holds the certificate that makes it safe to carry at all.
 
-A target that is not `host:port`, or two routes on one port, is a startup failure rather than a failed connection later.
+A target that is not `host:port`, or two routes on one port, or one that carries neither, is a startup failure rather than a failed connection later.
 
 ## Build and install
 

@@ -61,10 +61,17 @@ struct Route {
     listen_port: u16,
     /// The server as `host:port`.
     upstream: String,
-    /// Whether the datagrams on this port are carried too. Asked for by the route, since a server
-    /// without a voice chat has nothing listening there.
+    /// Whether the game is carried on this port. A voice chat on a port of its own has no game there.
+    #[serde(default = "yes")]
+    tcp: bool,
+    /// Whether datagrams are carried on this port. Asked for by the route, since a server without a
+    /// voice chat has nothing listening there.
     #[serde(default)]
     udp: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_bind() -> String {
@@ -168,7 +175,7 @@ async fn main() -> ExitCode {
     );
     let surface = tokio::spawn(api::serve(api, upstream, Arc::new(api::Pending::new())));
 
-    let mut targets: HashMap<u16, (Target, bool)> = HashMap::new();
+    let mut targets: HashMap<u16, (Target, bool, bool)> = HashMap::new();
     for route in &config.routes {
         let Some(target) = Target::parse(&route.upstream) else {
             eprintln!(
@@ -177,8 +184,15 @@ async fn main() -> ExitCode {
             );
             return ExitCode::FAILURE;
         };
+        if !route.tcp && !route.udp {
+            eprintln!(
+                "route on port {} carries neither tcp nor udp",
+                route.listen_port
+            );
+            return ExitCode::FAILURE;
+        }
         if targets
-            .insert(route.listen_port, (target, route.udp))
+            .insert(route.listen_port, (target, route.tcp, route.udp))
             .is_some()
         {
             eprintln!("port {} is named by two routes", route.listen_port);
@@ -189,7 +203,7 @@ async fn main() -> ExitCode {
     let counts = Arc::new(Counts::default());
     let handshake = Duration::from_millis(config.handshake_timeout_ms);
     let mut listeners = Vec::new();
-    for (port, (target, udp)) in targets {
+    for (port, (target, tcp, udp)) in targets {
         // The address and the port are put together as values rather than as text, so `bind` may be
         // an IPv6 address. Written as a string it could not: `::` and a port join into `::25566`,
         // which is not an address at all, and the listener would have been refused with that as the
@@ -203,14 +217,22 @@ async fn main() -> ExitCode {
             }
         };
         let bound = SocketAddr::new(address, port);
-        let listener = match TcpListener::bind(bound).await {
-            Ok(listener) => listener,
-            Err(reason) => {
-                eprintln!("could not listen on {bound}: {reason}");
-                return ExitCode::FAILURE;
-            }
-        };
-        println!("carrying {bound} to {}", target.address);
+        if tcp {
+            let listener = match TcpListener::bind(bound).await {
+                Ok(listener) => listener,
+                Err(reason) => {
+                    eprintln!("could not listen on {bound}: {reason}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!("carrying {bound} to {}", target.address);
+            listeners.push(tokio::spawn(serve(
+                listener,
+                target.clone(),
+                handshake,
+                Arc::clone(&counts),
+            )));
+        }
         if udp {
             let datagrams = match UdpSocket::bind(bound).await {
                 Ok(datagrams) => datagrams,
@@ -222,16 +244,10 @@ async fn main() -> ExitCode {
             println!("carrying {bound} over udp to {}", target.address);
             listeners.push(tokio::spawn(datagram::serve(
                 datagrams,
-                target.clone(),
+                target,
                 datagram::Limits::default(),
             )));
         }
-        listeners.push(tokio::spawn(serve(
-            listener,
-            target,
-            handshake,
-            Arc::clone(&counts),
-        )));
     }
 
     let _ = tokio::signal::ctrl_c().await;
@@ -581,10 +597,21 @@ mod tests {
 
     #[test]
     fn a_route_carries_datagrams_only_where_it_says_so() {
-        let read = |raw: &str| serde_json::from_str::<Route>(raw).unwrap().udp;
-        assert!(!read(r#"{"listen_port": 25571, "upstream": "a:1"}"#));
-        assert!(read(
-            r#"{"listen_port": 25571, "upstream": "a:1", "udp": true}"#
-        ));
+        let read = |raw: &str| {
+            let route: Route = serde_json::from_str(raw).unwrap();
+            (route.tcp, route.udp)
+        };
+        assert_eq!(
+            read(r#"{"listen_port": 1, "upstream": "a:1"}"#),
+            (true, false)
+        );
+        assert_eq!(
+            read(r#"{"listen_port": 1, "upstream": "a:1", "udp": true}"#),
+            (true, true)
+        );
+        assert_eq!(
+            read(r#"{"listen_port": 1, "upstream": "a:1", "tcp": false, "udp": true}"#),
+            (false, true)
+        );
     }
 }

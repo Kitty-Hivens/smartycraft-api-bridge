@@ -1,7 +1,7 @@
 //! The datagrams of a game server, for a route that asks for them.
 //!
-//! A voice chat speaks UDP on the port the game speaks TCP on, so a route that carries only the
-//! game leaves its players silent. A datagram names no connection, so here a sender is one: each
+//! A voice chat speaks UDP, on the port of the game or on one of its own, so a bridge that carries
+//! only the game leaves its players silent. A datagram names no connection, so here a sender is one: each
 //! address that sends gets a socket of its own towards the server, and what comes back on that
 //! socket goes to that address. Nothing inside a datagram is read.
 
@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use std::vec::IntoIter;
 
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -28,7 +29,8 @@ pub struct Limits {
     /// How long a sender the server has answered may be quiet before its socket is closed.
     pub idle: Duration,
     /// The same for a sender the server has not answered. The address on a datagram may be made up,
-    /// and a made up one should not hold a socket for as long as a player does.
+    /// and a made up one should not hold a socket for as long as a player does. The addresses of the
+    /// server share this time.
     pub unanswered: Duration,
     /// How many senders a route carries at once. One more is dropped until another goes quiet.
     pub senders: usize,
@@ -101,10 +103,20 @@ async fn carry(
     target: &Target,
     limits: Limits,
 ) -> Result<(), String> {
-    let upstream = connect(target).await?;
+    let mut addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
+        .await
+        .map_err(|reason| format!("the name does not resolve: {reason}"))?
+        .collect::<Vec<SocketAddr>>()
+        .into_iter();
+    // There is no handshake to tell a silent address from a working one, so each has its share of
+    // the time to answer. A server may take one family and drop the other without a word.
+    let share = limits.unanswered / u32::try_from(addresses.len().max(1)).unwrap_or(1);
+    let mut upstream = next(&mut addresses)
+        .await?
+        .ok_or_else(|| "the name resolves to no address".to_string())?;
     let mut buffer = vec![0u8; LARGEST];
     let mut heard = false;
-    let mut until = Instant::now() + limits.unanswered;
+    let mut until = Instant::now() + share;
     loop {
         tokio::select! {
             sent = waiting.recv() => {
@@ -123,19 +135,33 @@ async fn carry(
                 heard = true;
                 until = Instant::now() + limits.idle;
             }
-            _ = sleep_until(until) => return Ok(()),
+            _ = sleep_until(until) => {
+                if heard {
+                    return Ok(());
+                }
+                let Some(other) = next(&mut addresses).await? else { return Ok(()) };
+                upstream = other;
+                until = Instant::now() + share;
+            }
         }
     }
 }
 
-/// A socket that speaks to the server and hears nobody else. The first address of the name is
-/// taken: there is no handshake that could tell a silent one from a working one.
-async fn connect(target: &Target) -> Result<UdpSocket, String> {
-    let address = tokio::net::lookup_host((target.host.as_str(), target.port))
-        .await
-        .map_err(|reason| format!("the name does not resolve: {reason}"))?
-        .next()
-        .ok_or_else(|| "the name resolves to no address".to_string())?;
+/// A socket towards the next address that takes one, or None where no address is left. A machine
+/// without a route for one family refuses it at once, and only the last refusal is a fault.
+async fn next(addresses: &mut IntoIter<SocketAddr>) -> Result<Option<UdpSocket>, String> {
+    let mut last = Ok(None);
+    for address in addresses.by_ref() {
+        match connect(address).await {
+            Ok(socket) => return Ok(Some(socket)),
+            Err(reason) => last = Err(reason),
+        }
+    }
+    last
+}
+
+/// A socket that speaks to one address and hears nobody else.
+async fn connect(address: SocketAddr) -> Result<UdpSocket, String> {
     let any: SocketAddr = if address.is_ipv4() {
         (Ipv4Addr::UNSPECIFIED, 0).into()
     } else {
@@ -275,5 +301,25 @@ mod tests {
             .expect("the refusal closed the sender's socket")
             .unwrap();
         assert_eq!(&buffer[..length], b"late");
+    }
+
+    #[tokio::test]
+    async fn an_address_that_stays_silent_gives_way_to_the_next() {
+        // The name has two addresses on most machines and the server answers on one of them.
+        let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let target = Target::parse(&format!("localhost:{}", server().await)).unwrap();
+        let limits = Limits {
+            unanswered: Duration::from_millis(600),
+            ..QUICK
+        };
+        tokio::spawn(serve(listener, target, limits));
+        let one = client(at).await;
+        for _ in 0..10 {
+            if ask(&one, b"anyone").await.is_some() {
+                return;
+            }
+        }
+        panic!("the second address was never tried");
     }
 }

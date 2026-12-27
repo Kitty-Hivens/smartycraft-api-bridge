@@ -37,6 +37,18 @@
     {
       "listen_port": 25672,
       "upstream": "www.smartycraft.ru:25672"
+    },
+    {
+      "listen_port": 24454,
+      "upstream": "www.smartycraft.ru:24454",
+      "tcp": false,
+      "udp": true
+    },
+    {
+      "listen_port": 25454,
+      "upstream": "www.smartycraft.ru:25454",
+      "tcp": false,
+      "udp": true
     }
   ]
 }
