@@ -120,6 +120,12 @@ pub struct Upstream {
     refreshes: AtomicU32,
 }
 
+/// The fault of a player's page. Its address is the player's name, and a fault is written to the journal,
+/// so the address is left out of it.
+fn unreachable_player(e: reqwest::Error) -> Fault {
+    Fault::Unreachable(format!("a player's page: {}", e.without_url()))
+}
+
 impl Upstream {
     pub fn new(
         base: String,
@@ -386,10 +392,10 @@ impl Upstream {
             .header("User-Agent", "Mozilla/5.0")
             .send()
             .await
-            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?
+            .map_err(unreachable_player)?
             .text()
             .await
-            .map_err(|e| Fault::Unreachable(format!("{url}: {e}")))?;
+            .map_err(unreachable_player)?;
         let name = urlencode(nick);
         Ok(crate::site::Player {
             role: crate::site::clan_role(&html, nick),
@@ -779,6 +785,25 @@ struct NewsAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a fault says is written to the journal, and the address of a player's page is their name.
+    #[tokio::test]
+    async fn a_player_page_out_of_reach_is_told_without_the_name() {
+        let upstream = Upstream::new(
+            "http://127.0.0.1:1".to_string(),
+            "https://bridge.example".to_string(),
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+
+        let Err(Fault::Unreachable(said)) = upstream.player("SomebodyByName").await else {
+            panic!("nothing listens there, so the page cannot be read");
+        };
+        assert!(
+            !said.contains("SomebodyByName"),
+            "the journal would keep: {said}"
+        );
+    }
 
     #[test]
     fn the_signature_is_md5_over_the_fields_joined_by_a_pipe() {

@@ -27,6 +27,9 @@ use crate::smartycraft::{CodeCheck, Fault, Session, SignIn, Standing, Upstream};
 /// How long a demanded code has to arrive before the sign-in behind it is let go of.
 const PENDING_SECONDS: u64 = 300;
 
+/// How often what has waited longer than that is looked for.
+const SWEEP_EVERY: Duration = Duration::from_secs(10);
+
 /// The most a request head may be. nginx caps the body itself; this caps the lines before it.
 const MAX_HEAD: usize = 8 * 1024;
 
@@ -50,13 +53,20 @@ impl Pending {
     /// Holds [session] and answers the continuation it is held against.
     async fn hold(&self, session: Session) -> String {
         let continuation = self.mint();
-        let mut held = self.held.lock().await;
-        let now = Instant::now();
-        held.retain(|_, (_, since)| {
-            now.duration_since(*since) < Duration::from_secs(PENDING_SECONDS)
-        });
-        held.insert(continuation.clone(), (session, now));
+        self.held
+            .lock()
+            .await
+            .insert(continuation.clone(), (session, Instant::now()));
         continuation
+    }
+
+    /// Lets go of every sign-in that has waited [allowed]. A clock calls it, since a sign-in nobody
+    /// comes back to is ended by no call.
+    async fn sweep(&self, allowed: Duration) {
+        self.held
+            .lock()
+            .await
+            .retain(|_, (_, since)| since.elapsed() < allowed);
     }
 
     /// What is held under [continuation], without letting go of it.
@@ -93,6 +103,14 @@ impl Pending {
 
 /// Answers the surface until the process ends.
 pub async fn serve(listener: TcpListener, upstream: Arc<Upstream>, pending: Arc<Pending>) {
+    let swept = Arc::clone(&pending);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tick.tick().await;
+            swept.sweep(Duration::from_secs(PENDING_SECONDS)).await;
+        }
+    });
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -537,6 +555,23 @@ mod tests {
         assert!(
             pending.peek(&first).await.is_some(),
             "ending one flow leaves the other waiting"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_nobody_came_back_to_is_let_go_of_by_the_clock() {
+        let pending = Pending::new();
+        let continuation = pending.hold(session("uid-1")).await;
+
+        pending.sweep(Duration::from_secs(PENDING_SECONDS)).await;
+        assert!(
+            pending.peek(&continuation).await.is_some(),
+            "one still in its time waits on"
+        );
+        pending.sweep(Duration::ZERO).await;
+        assert!(
+            pending.held.lock().await.is_empty(),
+            "one past it is out of memory and not only out of reach"
         );
     }
 
