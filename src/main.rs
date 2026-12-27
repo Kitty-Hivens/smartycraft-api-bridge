@@ -3,12 +3,14 @@
 //!
 //! One listener per server, on the port that server answers on, so the address a player keeps is
 //! the real one with the host swapped. The bridge reads the first packet to put the server's own
-//! name back in it and copies every byte after that without looking.
+//! name back in it and copies every byte after that without looking. A route may ask for the
+//! datagrams on its port as well, which is where a voice chat speaks.
 //!
 //! It keeps nothing. No connection is recorded, no address is written down, and the only lines it
 //! prints are about itself: a listener that came up, and an upstream that would not answer.
 
 mod api;
+mod datagram;
 mod protocol;
 mod site;
 mod smartycraft;
@@ -22,7 +24,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;
 
 /// What the bridge carries, read from a file so a server can be added or moved without a release.
@@ -59,6 +61,10 @@ struct Route {
     listen_port: u16,
     /// The server as `host:port`.
     upstream: String,
+    /// Whether the datagrams on this port are carried too. Asked for by the route, since a server
+    /// without a voice chat has nothing listening there.
+    #[serde(default)]
+    udp: bool,
 }
 
 fn default_bind() -> String {
@@ -162,7 +168,7 @@ async fn main() -> ExitCode {
     );
     let surface = tokio::spawn(api::serve(api, upstream, Arc::new(api::Pending::new())));
 
-    let mut targets: HashMap<u16, Target> = HashMap::new();
+    let mut targets: HashMap<u16, (Target, bool)> = HashMap::new();
     for route in &config.routes {
         let Some(target) = Target::parse(&route.upstream) else {
             eprintln!(
@@ -171,7 +177,10 @@ async fn main() -> ExitCode {
             );
             return ExitCode::FAILURE;
         };
-        if targets.insert(route.listen_port, target).is_some() {
+        if targets
+            .insert(route.listen_port, (target, route.udp))
+            .is_some()
+        {
             eprintln!("port {} is named by two routes", route.listen_port);
             return ExitCode::FAILURE;
         }
@@ -180,7 +189,7 @@ async fn main() -> ExitCode {
     let counts = Arc::new(Counts::default());
     let handshake = Duration::from_millis(config.handshake_timeout_ms);
     let mut listeners = Vec::new();
-    for (port, target) in targets {
+    for (port, (target, udp)) in targets {
         // The address and the port are put together as values rather than as text, so `bind` may be
         // an IPv6 address. Written as a string it could not: `::` and a port join into `::25566`,
         // which is not an address at all, and the listener would have been refused with that as the
@@ -202,6 +211,21 @@ async fn main() -> ExitCode {
             }
         };
         println!("carrying {bound} to {}", target.address);
+        if udp {
+            let datagrams = match UdpSocket::bind(bound).await {
+                Ok(datagrams) => datagrams,
+                Err(reason) => {
+                    eprintln!("could not listen on {bound} over udp: {reason}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!("carrying {bound} over udp to {}", target.address);
+            listeners.push(tokio::spawn(datagram::serve(
+                datagrams,
+                target.clone(),
+                datagram::Limits::default(),
+            )));
+        }
         listeners.push(tokio::spawn(serve(
             listener,
             target,
@@ -553,5 +577,14 @@ mod tests {
         assert!(Target::parse("skyblock.smartycraft.ru").is_none());
         assert!(Target::parse(":25571").is_none());
         assert!(Target::parse("skyblock.smartycraft.ru:nope").is_none());
+    }
+
+    #[test]
+    fn a_route_carries_datagrams_only_where_it_says_so() {
+        let read = |raw: &str| serde_json::from_str::<Route>(raw).unwrap().udp;
+        assert!(!read(r#"{"listen_port": 25571, "upstream": "a:1"}"#));
+        assert!(read(
+            r#"{"listen_port": 25571, "upstream": "a:1", "udp": true}"#
+        ));
     }
 }

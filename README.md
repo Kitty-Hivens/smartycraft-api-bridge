@@ -12,7 +12,7 @@ Two halves, because a game connection and an HTTP call are different things.
 
 | Half      | Carried by                       | What goes through                                                                                                                                               |
 |-----------|----------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Game      | this binary, one port per server | the Minecraft stream, with the server's own name put back in the handshake                                                                                      |
+| Game      | this binary, one port per server | the Minecraft stream, with the server's own name put back in the handshake, and the datagrams of a voice chat where a route asks for them                       |
 | API       | this binary, on the loopback     | signing in, the second factor, the news, a skin or a cape                                                                                                       |
 | Forwarded | nginx, `deploy/nginx-*.conf`     | the game's three session calls, client files, the official jar, the pictures a launcher and the game show (news images, skins, capes), and the old sign-in path |
 
@@ -105,6 +105,8 @@ An opening the bridge does not understand, a pre-1.7 ping among them, is carried
 
 The server's name is resolved per connection and its addresses are tried in turn, each given three seconds. A server may take one address family and leave the other unanswered (25672 takes IPv4 only), and without a limit per address that one would hold the connection past the point a game client gives up.
 
+A voice chat speaks UDP on the port the game speaks TCP on. A route with `"udp": true` carries those datagrams as well: each address that sends gets a socket of its own towards the server, and what comes back on it goes to that address. A sender that has been quiet for a minute is let go, one the server never answered after ten seconds, and a route carries 512 at once. The addresses are held in memory for that long and written nowhere.
+
 ## Configuration
 
 `config.json`, read at start. A server is added or moved by editing it, with no release anywhere.
@@ -132,6 +134,7 @@ The server's name is resolved per connection and its addresses are tried in turn
 | `upstream_timeout_ms`  | how long one call upstream has                                                        |
 | `routes[].listen_port` | the port this bridge answers on                                                       |
 | `routes[].upstream`    | the server as `host:port`                                                             |
+| `routes[].udp`         | `true` carries the datagrams on that port too, for a voice chat, `false` by default   |
 
 The API binds the loopback and nothing else, whatever `bind` says. A password crosses that port, and nginx holds the certificate that makes it safe to carry at all.
 
@@ -163,7 +166,7 @@ A service that carries somebody's sign-in cannot ask to be believed, so "nothing
 
 What is checkable:
 
-- the source is here, and the whole thing is five files of code and one nginx configuration
+- the source is here, and the whole thing is six files of code and one nginx configuration
 - every release is built by CI from a tagged commit, and its binary carries a signed provenance statement tying it to that commit and that workflow, which `gh attestation verify` checks
 - the release publishes the binary's sha256 beside it
 - the machine serves what it is running at `/.well-known/bridge`: the version, the hash of the running process's binary, and the hashes of the unit and nginx files as installed, so each can be compared with the release without asking whoever runs it
@@ -179,4 +182,4 @@ What none of this changes: every Nexira player who signs in to SmartyCraft goes 
 
 ## Tests
 
-`cargo test` covers the protocol by hand and the whole path through a listener: the server is told its own name, a second packet sent in the same write arrives, a Forge marker survives, an opening that is not a handshake is carried untouched, an address that refuses or stays silent gives way to the next, and a connection that says nothing is dropped rather than held.
+`cargo test` covers the protocol by hand and the whole path through a listener: the server is told its own name, a second packet sent in the same write arrives, a Forge marker survives, an opening that is not a handshake is carried untouched, an address that refuses or stays silent gives way to the next, and a connection that says nothing is dropped rather than held. The datagrams are covered the same way: two senders are two to the server, a large one arrives whole, and a sender nobody answers is let go.
